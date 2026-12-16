@@ -1,6 +1,9 @@
 # Third-party software
 
-The packaged extension (`tex-visual.vsix`) bundles the following projects. Their licenses apply
+TeX Eye is forked from [TeX Visual](https://github.com/hugosantanna/tex-visual) by Hugo Sant'Anna
+(MIT License; see [LICENSE](LICENSE)).
+
+The packaged extension (`tex-eye.vsix`) bundles the following projects. Their licenses apply
 to the respective parts of `media/`.
 
 | Project | Used for | License |

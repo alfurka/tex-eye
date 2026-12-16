@@ -1,12 +1,19 @@
-# TeX Visual
+# TeX Eye
 
-[![CI](https://github.com/hugosantanna/tex-visual/actions/workflows/ci.yml/badge.svg)](https://github.com/hugosantanna/tex-visual/actions/workflows/ci.yml)
+[![CI](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml/badge.svg)](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml)
 
 A visual editor for LaTeX in VS Code, in the style of Overleaf's Visual Editor. You edit the real
 `.tex` source, and everything the cursor is not touching is shown rendered: math, headings,
 theorems, tables, figures, references and citations. The view updates as you type.
 
-![A LaTeX paper open in TeX Visual](docs/rendered.png)
+> **Fork & Acknowledgments:** TeX Eye is forked from [TeX Visual](https://github.com/hugosantanna/tex-visual),
+> created by [Hugo Sant'Anna](https://github.com/hugosantanna) (and built on his earlier project
+> [Basil](https://github.com/hugosantanna/basil)). Many thanks to Hugo for building such a clean,
+> thoughtful LaTeX editor and releasing it under the MIT license. Because I rely on this extension
+> daily for writing and revising papers, I maintain TeX Eye as an actively evolving fork where I
+> continuously fix edge cases and add workflow improvements.
+
+![A LaTeX paper open in TeX Eye](docs/rendered.png)
 
 Put the cursor in a formula and you get its source back, with a live preview that follows your
 typing:
@@ -19,19 +26,20 @@ Inline formulas do the same with a preview bubble above the cursor:
 
 ## Install
 
-TeX Visual is not on the Marketplace yet. Install the packaged extension from the latest release:
+TeX Eye is not on the Marketplace yet. Install the packaged extension from the latest release:
 
 ```sh
-curl -fLO https://github.com/hugosantanna/tex-visual/releases/latest/download/tex-visual.vsix
-code --install-extension tex-visual.vsix
+curl -fLO https://github.com/alfurka/tex-eye/releases/latest/download/tex-eye.vsix
+code --install-extension tex-eye.vsix
 ```
 
 Then run **Developer: Reload Window**. To update, run the same two commands again. What each
 release adds is in the [changelog](CHANGELOG.md).
 
-- **No terminal:** download `tex-visual.vsix` from the
-  [latest release](https://github.com/hugosantanna/tex-visual/releases/latest), open the Extensions
+- **No terminal:** download `tex-eye.vsix` from the
+  [latest release](https://github.com/alfurka/tex-eye/releases/latest), open the Extensions
   view, click `⋯` and choose **Install from VSIX…**
+- **From source:** clone the repo and run `npm install && npm run install-local` (see [Development](#development)).
 - **Cursor, VSCodium, Windsurf:** same commands with `cursor` or `codium` in place of `code`.
 - **Windows (PowerShell):** `curl.exe -fLO <same URL>`, then the same `code` command.
 
@@ -56,11 +64,13 @@ shortcut switches back to the plain text editor.
 | `</>` on a table (shown on hover), or `Cmd+click` it | the table's LaTeX source |
 | `Cmd+click` a reference or citation | jump to its label or bibliography entry |
 | `Cmd+B`, `Cmd+I` | wrap the selection in `\textbf{}`, `\emph{}` |
+| `Cmd+/` (`Ctrl+/`) | toggle `%` line comments |
 | `Enter` after `\begin{env}` | inserts the matching `\end{env}` |
 | `Cmd+S` | save, and compile with your LaTeX Workshop recipe |
 | `Cmd+Alt+B` | compile now |
 | the diff button in the title bar | show what changed since the last commit (see below) |
 | `Alt+F5`, `Shift+Alt+F5` | next and previous change, while changes are shown |
+| hover/click a change or margin bar | open a **Revert** button to restore that single change |
 | `Cmd+F` | search |
 
 There are two example papers: [`examples/demo.tex`](examples/demo.tex) (theory: theorems, aligned
@@ -71,20 +81,24 @@ source). Between them they exercise everything below.
 To make the visual editor the default for `.tex` files, add this to your settings:
 
 ```json
-"workbench.editorAssociations": { "*.tex": "texVisual.editor" }
+"workbench.editorAssociations": { "*.tex": "texEye.editor" }
 ```
 
 ### Changes since the last commit
 
-For a paper kept in git, the diff button in the title bar (or **TeX Visual: Show Changes Since
+For a paper kept in git, the diff button in the title bar (or **TeX Eye: Show Changes Since
 Last Commit**) marks what differs from the committed version, on the page, the way a word
 processor tracks changes:
 
 - text you added is green;
 - text you removed is struck through in red at the place it stood, drawn as it read (its math
   and citations included);
+- dual line numbers in the left margin show both the committed line number and the current line
+  number side by side;
 - a bar in the margin marks every line that differs, also where the change is inside a table, a
   figure or a displayed equation and cannot be shown in it;
+- hover or click any highlighted addition, edit, deleted text, or margin bar to show a **Revert**
+  button that restores that specific change (or run **TeX Eye: Revert Change at Cursor**);
 - a formula or a citation with a change inside it is tinted as a whole, and says what it was
   when you point at it. Put the cursor in it and its source shows the change itself.
 
@@ -93,9 +107,9 @@ compared, not characters or lines: a paragraph wrapped or indented another way h
 and a passage you rewrote reads as the old one struck through and the new one after it. The
 `</>` raw source shows the same marks.
 
-`texVisual.changesBase` names what to compare with instead of the last commit: `HEAD~3`, a
+`texEye.changesBase` names what to compare with instead of the last commit: `HEAD~3`, a
 branch such as `main` or `origin/main` (what a coauthor has not seen yet), a tag, a commit hash.
-The file itself is never touched; this is a view. It needs `git` on your machine.
+The file itself is never touched unless you click **Revert**. It needs `git` on your machine.
 
 ## What gets rendered
 
@@ -164,12 +178,12 @@ single source of truth:
   overwritten.
 
 Saving compiles, if you use LaTeX Workshop to build. LaTeX Workshop itself only builds while a
-text editor is the active editor, so for a save made from the visual editor TeX Visual runs its
+text editor is the active editor, so for a save made from the visual editor TeX Eye runs its
 recipe instead: the tools of the recipe named by `latex-workshop.latex.recipe.default` (else the
 first one), with the same placeholders, in the same folder. It follows
 `latex-workshop.latex.autoBuild.run` (nothing is built when that is `never`), prints what the tools
-say to the *TeX Visual* output channel, and LaTeX Workshop's PDF viewer reloads when the PDF
-changes. Turn it off with `texVisual.buildOnSave`.
+say to the *TeX Eye* output channel, and LaTeX Workshop's PDF viewer reloads when the PDF
+changes. Turn it off with `texEye.buildOnSave`.
 
 The default rendering runs entirely in JavaScript. A small scanner in [`src/webview/latex.js`](src/webview/latex.js)
 tokenizes the file on each change (a couple of milliseconds for a typical paper) and
@@ -179,15 +193,15 @@ tokenizes the file on each change (a couple of milliseconds for a typical paper)
 
 | Setting | Default | |
 |---|---|---|
-| `texVisual.fontSize` | `16` | body font size in pixels |
-| `texVisual.fontFamily` | `""` | CSS `font-family` for body text (default: Charter, Palatino, Georgia) |
-| `texVisual.maxWidth` | `46` | width of the text column, in rem |
-| `texVisual.lineNumbers` | `true` | line numbers of the source in the left margin |
-| `texVisual.followCursor` | `true` | keep the visual editor and a text editor on the same file scrolled together |
-| `texVisual.tikzPreview` | `false` | draw TikZ pictures in place, with the bundled engine (experimental) |
-| `texVisual.showChanges` | `false` | mark what changed since the last commit; the diff button in the title bar toggles it |
-| `texVisual.changesBase` | `HEAD` | the commit to compare with: `HEAD~3`, a branch, a tag, a hash |
-| `texVisual.buildOnSave` | `true` | compile with the LaTeX Workshop recipe when a file is saved from the visual editor |
+| `texEye.fontSize` | `16` | body font size in pixels |
+| `texEye.fontFamily` | `""` | CSS `font-family` for body text (default: Charter, Palatino, Georgia) |
+| `texEye.maxWidth` | `46` | width of the text column, in rem |
+| `texEye.lineNumbers` | `true` | line numbers of the source in the left margin |
+| `texEye.followCursor` | `true` | keep the visual editor and a text editor on the same file scrolled together |
+| `texEye.tikzPreview` | `false` | draw TikZ pictures in place, with the bundled engine (experimental) |
+| `texEye.showChanges` | `false` | mark what changed since the last commit; the diff button in the title bar toggles it |
+| `texEye.changesBase` | `HEAD` | the commit to compare with: `HEAD~3`, a branch, a tag, a hash |
+| `texEye.buildOnSave` | `true` | compile with the LaTeX Workshop recipe when a file is saved from the visual editor |
 
 Colors follow your VS Code theme, light or dark.
 
@@ -198,7 +212,7 @@ Colors follow your VS Code theme, light or dark.
 - Math is limited to what [KaTeX supports](https://katex.org/docs/supported.html). A formula it
   cannot parse is shown in red with the error as a tooltip. Macros with optional arguments are
   rendered with their default value.
-- TikZ pictures stay as source unless you turn on `texVisual.tikzPreview` (experimental). Then a
+- TikZ pictures stay as source unless you turn on `texEye.tikzPreview` (experimental). Then a
   `tikzpicture` is drawn by a TeX engine that ships with the extension
   ([TikZJax](https://github.com/drgrice1/tikzjax)): nothing leaves your machine and no TeX
   installation is used. Click a picture to edit its source; it is drawn again when the cursor
@@ -213,7 +227,7 @@ Colors follow your VS Code theme, light or dark.
   changed in the source (`</>` on the table). An edit of an `\input` table is undone in that file,
   not from the document that includes it; a table a script generates is overwritten the next time
   the script runs.
-- A build started from the visual editor reports its errors in the *TeX Visual* output channel, not
+- A build started from the visual editor reports its errors in the *TeX Eye* output channel, not
   in the Problems panel. It runs the default (or first) recipe: the recipe LaTeX Workshop used last
   and `% !TEX program` comments are not followed (`% !LW recipe = …` is).
 - LaTeX Workshop's IntelliSense does not reach into the visual editor. It has its own completion:
@@ -223,15 +237,13 @@ Colors follow your VS Code theme, light or dark.
   at 1; what it does not define comes from the `.aux`.
 - The reference list is formatted author–year whatever the bibliography style, and shows the
   entries cited in the files it can see.
-- Developed and tested on macOS. Nothing in it is platform-specific, but Windows and Linux have
-  had less use; please [open an issue](https://github.com/hugosantanna/tex-visual/issues) if
-  something misbehaves.
+- Please [open an issue](https://github.com/alfurka/tex-eye/issues) if something misbehaves.
 
 ## Development
 
 ```sh
-git clone https://github.com/hugosantanna/tex-visual
-cd tex-visual
+git clone https://github.com/alfurka/tex-eye
+cd tex-eye
 npm install
 npm run install-local      # build, package, and install into your VS Code
 ```
@@ -247,14 +259,20 @@ Releases are cut by pushing a tag: `npm version patch && git push --follow-tags`
 `.vsix` in CI and attaches it to a GitHub release, with that version's section of
 [`CHANGELOG.md`](CHANGELOG.md) as the release notes.
 
-## Basil
+## Credits & History
 
-TeX Visual continues [Basil](https://github.com/hugosantanna/basil), an earlier visual editor for
-LaTeX in VS Code that rendered the document as HTML blocks with click-to-edit text areas. What Basil
-did for real papers (tables from `\input` files, `threeparttable` notes, subfigures, `\thanks`
-footnotes, a formatted reference list, command completion) is here, on an editor where the rendered
-text itself is editable. Its language-model commands and its math previews for the plain text
-editor were not carried over.
+TeX Eye is a fork of [TeX Visual](https://github.com/hugosantanna/tex-visual), originally created
+and maintained by [Hugo Sant'Anna](https://github.com/hugosantanna). Thank you to Hugo for designing
+a fast, clean, source-first visual LaTeX editor and sharing it under the MIT license. Because I use
+this editor daily in my own writing workflow, I forked it into TeX Eye so I can continuously iterate
+on it—starting with an exact inline git diff engine, dual committed/current line numbers,
+per-change revert controls, narrow-pane layout fixes, and daily quality-of-life improvements.
+
+TeX Visual itself grew out of [Basil](https://github.com/hugosantanna/basil), Hugo's earlier visual
+editor for LaTeX in VS Code that rendered documents as HTML blocks with click-to-edit text areas.
+What Basil did for real papers (tables from `\input` files, `threeparttable` notes, subfigures,
+`\thanks` footnotes, a formatted reference list, command completion) lives on here in an editor
+where the rendered text itself is directly editable.
 
 ## License
 

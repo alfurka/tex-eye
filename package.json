@@ -1,20 +1,20 @@
 {
-  "name": "tex-visual",
-  "displayName": "TeX Visual",
-  "description": "Overleaf-style visual editor for LaTeX: math, headings, references, tables and figures render in place while you edit the .tex source.",
-  "version": "0.6.2",
-  "publisher": "hugosantanna",
+  "name": "tex-eye",
+  "displayName": "TeX Eye",
+  "description": "Overleaf-style visual editor for LaTeX in VS Code: math, headings, references, tables, figures, and live git diffs with per-change revert.",
+  "version": "0.7.0",
+  "publisher": "alfurka",
   "private": true,
   "license": "MIT",
   "icon": "icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hugosantanna/tex-visual.git"
+    "url": "https://github.com/alfurka/tex-eye.git"
   },
   "bugs": {
-    "url": "https://github.com/hugosantanna/tex-visual/issues"
+    "url": "https://github.com/alfurka/tex-eye/issues"
   },
-  "homepage": "https://github.com/hugosantanna/tex-visual#readme",
+  "homepage": "https://github.com/alfurka/tex-eye#readme",
   "keywords": [
     "latex",
     "tex",
@@ -35,8 +35,8 @@
   "main": "./extension.js",
   "scripts": {
     "build": "node build.mjs",
-    "package": "node build.mjs && vsce package --no-dependencies -o tex-visual.vsix",
-    "install-local": "npm run package && code --install-extension tex-visual.vsix --force",
+    "package": "node build.mjs && vsce package --no-dependencies -o tex-eye.vsix",
+    "install-local": "npm run package && code --install-extension tex-eye.vsix --force",
     "pretest": "node build.mjs",
     "test": "node --test test/scan.test.mjs test/flow.test.mjs test/color.test.mjs test/table.test.mjs test/build.test.mjs test/project.test.mjs test/tikz.test.mjs test/git.test.mjs test/changes.test.mjs && node test/shot.mjs examples/demo.tex .shots test/demo.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/paper.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/lines.scenario.mjs && node test/shot.mjs examples/demo.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs test/changes.tex .shots test/changes.scenario.mjs && node test/shot.mjs test/cells.tex .shots test/cells.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz-changes.scenario.mjs && node test/shot.mjs test/tikz.tex .shots test/tikz.scenario.mjs && node test/shot.mjs test/tikz-engine.tex .shots test/tikz-engine.scenario.mjs",
     "test:e2e": "bash test/e2e/run.sh"
@@ -44,8 +44,8 @@
   "contributes": {
     "customEditors": [
       {
-        "viewType": "texVisual.editor",
-        "displayName": "TeX Visual",
+        "viewType": "texEye.editor",
+        "displayName": "TeX Eye",
         "selector": [
           {
             "filenamePattern": "*.tex"
@@ -56,231 +56,231 @@
     ],
     "commands": [
       {
-        "command": "texVisual.open",
+        "command": "texEye.open",
         "title": "Open Visual Editor",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(book)"
       },
       {
-        "command": "texVisual.openToSide",
+        "command": "texEye.openToSide",
         "title": "Open Visual Editor to the Side",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(open-preview)"
       },
       {
-        "command": "texVisual.toggleSource",
+        "command": "texEye.toggleSource",
         "title": "Toggle Rendered / Raw Source",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(code)"
       },
       {
-        "command": "texVisual.togglePreamble",
+        "command": "texEye.togglePreamble",
         "title": "Toggle Preamble",
-        "category": "TeX Visual"
+        "category": "TeX Eye"
       },
       {
-        "command": "texVisual.showSource",
+        "command": "texEye.showSource",
         "title": "Open Text Editor to the Side",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(go-to-file)"
       },
       {
-        "command": "texVisual.editAsText",
+        "command": "texEye.editAsText",
         "title": "Switch Back to Text Editor",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(file-code)"
       },
       {
-        "command": "texVisual.build",
+        "command": "texEye.build",
         "title": "Build LaTeX Project",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(play)"
       },
       {
-        "command": "texVisual.toggleChanges",
+        "command": "texEye.toggleChanges",
         "title": "Show Changes Since Last Commit",
-        "category": "TeX Visual",
+        "category": "TeX Eye",
         "icon": "$(diff)",
-        "toggled": "config.texVisual.showChanges"
+        "toggled": "config.texEye.showChanges"
       },
       {
-        "command": "texVisual.nextChange",
+        "command": "texEye.nextChange",
         "title": "Go to Next Change",
-        "category": "TeX Visual"
+        "category": "TeX Eye"
       },
       {
-        "command": "texVisual.previousChange",
+        "command": "texEye.previousChange",
         "title": "Go to Previous Change",
-        "category": "TeX Visual"
+        "category": "TeX Eye"
       },
       {
-        "command": "texVisual.revertChange",
+        "command": "texEye.revertChange",
         "title": "Revert Change at Cursor",
-        "category": "TeX Visual"
+        "category": "TeX Eye"
       }
     ],
     "menus": {
       "editor/title": [
         {
-          "command": "texVisual.openToSide",
+          "command": "texEye.openToSide",
           "when": "resourceExtname == .tex && !activeCustomEditorId && !isInDiffEditor",
           "group": "navigation@-10"
         },
         {
-          "command": "texVisual.toggleChanges",
-          "when": "activeCustomEditorId == 'texVisual.editor'",
+          "command": "texEye.toggleChanges",
+          "when": "activeCustomEditorId == 'texEye.editor'",
           "group": "navigation@-13"
         },
         {
-          "command": "texVisual.toggleSource",
-          "when": "activeCustomEditorId == 'texVisual.editor'",
+          "command": "texEye.toggleSource",
+          "when": "activeCustomEditorId == 'texEye.editor'",
           "group": "navigation@-12"
         },
         {
-          "command": "texVisual.showSource",
-          "when": "activeCustomEditorId == 'texVisual.editor'",
+          "command": "texEye.showSource",
+          "when": "activeCustomEditorId == 'texEye.editor'",
           "group": "navigation@-11"
         },
         {
-          "command": "texVisual.editAsText",
-          "when": "activeCustomEditorId == 'texVisual.editor'",
+          "command": "texEye.editAsText",
+          "when": "activeCustomEditorId == 'texEye.editor'",
           "group": "navigation@-10"
         }
       ],
       "commandPalette": [
         {
-          "command": "texVisual.open",
+          "command": "texEye.open",
           "when": "resourceExtname == .tex"
         },
         {
-          "command": "texVisual.openToSide",
+          "command": "texEye.openToSide",
           "when": "resourceExtname == .tex"
         },
         {
-          "command": "texVisual.toggleSource",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.toggleSource",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.togglePreamble",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.togglePreamble",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.showSource",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.showSource",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.editAsText",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.editAsText",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.build",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.build",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.toggleChanges",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.toggleChanges",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.nextChange",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.nextChange",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.previousChange",
-          "when": "activeCustomEditorId == 'texVisual.editor'"
+          "command": "texEye.previousChange",
+          "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
-          "command": "texVisual.revertChange",
-          "when": "activeCustomEditorId == 'texVisual.editor' && config.texVisual.showChanges"
+          "command": "texEye.revertChange",
+          "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "texVisual.open",
+        "command": "texEye.open",
         "key": "ctrl+shift+v",
         "mac": "cmd+shift+v",
         "when": "editorTextFocus && resourceExtname == .tex && !activeCustomEditorId"
       },
       {
-        "command": "texVisual.openToSide",
+        "command": "texEye.openToSide",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
         "when": "editorTextFocus && resourceExtname == .tex && !activeCustomEditorId"
       },
       {
-        "command": "texVisual.editAsText",
+        "command": "texEye.editAsText",
         "key": "ctrl+shift+v",
         "mac": "cmd+shift+v",
-        "when": "activeCustomEditorId == 'texVisual.editor'"
+        "when": "activeCustomEditorId == 'texEye.editor'"
       },
       {
-        "command": "texVisual.build",
+        "command": "texEye.build",
         "key": "ctrl+alt+b",
         "mac": "cmd+alt+b",
-        "when": "activeCustomEditorId == 'texVisual.editor'"
+        "when": "activeCustomEditorId == 'texEye.editor'"
       },
       {
-        "command": "texVisual.nextChange",
+        "command": "texEye.nextChange",
         "key": "alt+f5",
-        "when": "activeCustomEditorId == 'texVisual.editor' && config.texVisual.showChanges"
+        "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
       },
       {
-        "command": "texVisual.previousChange",
+        "command": "texEye.previousChange",
         "key": "shift+alt+f5",
-        "when": "activeCustomEditorId == 'texVisual.editor' && config.texVisual.showChanges"
+        "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
       }
     ],
     "configuration": {
-      "title": "TeX Visual",
+      "title": "TeX Eye",
       "properties": {
-        "texVisual.fontSize": {
+        "texEye.fontSize": {
           "type": "number",
           "default": 16,
           "minimum": 8,
           "maximum": 40,
           "description": "Body font size of the visual editor, in pixels."
         },
-        "texVisual.fontFamily": {
+        "texEye.fontFamily": {
           "type": "string",
           "default": "",
           "description": "CSS font-family for body text. Empty uses Charter / Palatino / Georgia."
         },
-        "texVisual.maxWidth": {
+        "texEye.maxWidth": {
           "type": "number",
           "default": 46,
           "minimum": 20,
           "maximum": 200,
           "description": "Maximum width of the text column, in rem."
         },
-        "texVisual.lineNumbers": {
+        "texEye.lineNumbers": {
           "type": "boolean",
           "default": true,
           "description": "Show the line numbers of the source in the left margin. In the rendered view a line is numbered beside the row of text it begins on."
         },
-        "texVisual.followCursor": {
+        "texEye.followCursor": {
           "type": "boolean",
           "default": true,
           "description": "Keep the visual editor and a text editor showing the same file scrolled to the same place."
         },
-        "texVisual.buildOnSave": {
+        "texEye.buildOnSave": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Compile when a file is saved from the visual editor, by running the LaTeX Workshop recipe (`latex-workshop.latex.recipes`). LaTeX Workshop itself builds only while a text editor is the active editor, so without this a save from the visual editor compiles nothing. Follows `latex-workshop.latex.autoBuild.run`: nothing is built when that is `never`."
         },
-        "texVisual.tikzPreview": {
+        "texEye.tikzPreview": {
           "type": "boolean",
           "default": false,
           "markdownDescription": "Draw `tikzpicture` environments in place (experimental). The picture is made by a TeX engine that ships with the extension: nothing leaves your machine and no TeX installation is used. It has TikZ and its libraries, `pgfplots`, `tikz-cd`, `amsmath` and `amssymb`; a picture that needs anything else, or that has an error, stays as source."
         },
-        "texVisual.showChanges": {
+        "texEye.showChanges": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Show what changed since the last commit, in the visual editor: text you added is colored, text you removed is struck through where it stood, and a bar in the margin marks every line that differs. Needs the file to be in a git repository. The button in the editor's title bar and **TeX Visual: Show Changes Since Last Commit** turn this on and off."
+          "markdownDescription": "Show what changed since the last commit, in the visual editor: text you added is colored, text you removed is struck through where it stood, and a bar in the margin marks every line that differs. Needs the file to be in a git repository. The button in the editor's title bar and **TeX Eye: Show Changes Since Last Commit** turn this on and off."
         },
-        "texVisual.changesBase": {
+        "texEye.changesBase": {
           "type": "string",
           "default": "HEAD",
-          "markdownDescription": "The commit that `#texVisual.showChanges#` compares the file with: `HEAD` (the last commit), or any other revision git knows, such as `HEAD~3`, a branch (`main`, `origin/main`), a tag or a commit hash."
+          "markdownDescription": "The commit that `#texEye.showChanges#` compares the file with: `HEAD` (the last commit), or any other revision git knows, such as `HEAD~3`, a branch (`main`, `origin/main`), a tag or a commit hash."
         }
       }
     }

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const dbg = (payload) => vscode.commands.executeCommand('texVisual._debug', payload);
+const dbg = (payload) => vscode.commands.executeCommand('texEye._debug', payload);
 
 async function run() {
   const out = process.env.TV_E2E_OUT;
@@ -19,7 +19,7 @@ async function run() {
     const ext = vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`);
     check('extension found', !!ext);
     await ext.activate();
-    await vscode.commands.executeCommand('vscode.openWith', uri, 'texVisual.editor');
+    await vscode.commands.executeCommand('vscode.openWith', uri, 'texEye.editor');
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
     check('document opened', !!doc);
 
@@ -92,11 +92,11 @@ async function run() {
     check('webview in sync after rapid typing', st && !st.pending && st.text === doc.getText());
 
     // source-mode toggle
-    await vscode.commands.executeCommand('texVisual.toggleSource');
+    await vscode.commands.executeCommand('texEye.toggleSource');
     await sleep(300);
     st = await dbg({ op: 'state' });
     check('source mode hides widgets', st && st.source === true && st.math === 0);
-    await vscode.commands.executeCommand('texVisual.toggleSource');
+    await vscode.commands.executeCommand('texEye.toggleSource');
 
     // revert: file on disk must be untouched by all of the above
     await vscode.commands.executeCommand('workbench.action.files.revert');
@@ -111,9 +111,9 @@ async function run() {
     const commit = (msg) => require('child_process').execFileSync('git',
       ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-a', '-m', msg], { cwd: path.dirname(file) });
     check('changes: off until asked for', st && st.changes && !st.changes.base, st && st.changes);
-    await vscode.commands.executeCommand('texVisual.toggleChanges');
+    await vscode.commands.executeCommand('texEye.toggleChanges');
     for (let i = 0; i < 30; i++) { await sleep(300); st = await dbg({ op: 'state' }); if (st && st.changes.base) break; }
-    check('changes: the command turns the setting on', vscode.workspace.getConfiguration('texVisual').get('showChanges') === true);
+    check('changes: the command turns the setting on', vscode.workspace.getConfiguration('texEye').get('showChanges') === true);
     check('changes: the committed text is read, and the file does not differ from it', st && st.changes.base && st.changes.count === 0, st && st.changes);
     st = await dbg({ op: 'type', at, text: 'NEWWORD ', flush: true, wait: 500 });
     check('changes: what is typed is marked as added', st && st.changes.count === 1 && st.changes.ins.join('').includes('NEWWORD') && st.changes.bars.length === 1, st && st.changes);
@@ -123,13 +123,13 @@ async function run() {
     check('changes: after a commit made outside, nothing is marked', st && st.changes.base && st.changes.count === 0 && st.changes.ins.length === 0, st && st.changes);
     st = await dbg({ op: 'type', at, to: at + 8, text: '', flush: true, wait: 500 });
     check('changes: what is taken out is struck through where it stood', st && st.changes.count === 1 && st.changes.del.join('').includes('NEWWORD'), st && st.changes);
-    await vscode.workspace.getConfiguration('texVisual').update('changesBase', 'HEAD~1', vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration('texEye').update('changesBase', 'HEAD~1', vscode.ConfigurationTarget.Global);
     for (let i = 0; i < 30; i++) { await sleep(300); st = await dbg({ op: 'state' }); if (st && st.changes.count === 0) break; }
     check('changes: compared with the commit before instead, the file is as it was', st && st.changes.base && st.changes.count === 0, st && st.changes);
-    await vscode.workspace.getConfiguration('texVisual').update('changesBase', undefined, vscode.ConfigurationTarget.Global);
-    await vscode.commands.executeCommand('texVisual.toggleChanges');
+    await vscode.workspace.getConfiguration('texEye').update('changesBase', undefined, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand('texEye.toggleChanges');
     for (let i = 0; i < 20; i++) { await sleep(300); st = await dbg({ op: 'state' }); if (st && !st.changes.base) break; }
-    check('changes: the command turns it off again', st && !st.changes.base && st.changes.del.length === 0 && vscode.workspace.getConfiguration('texVisual').get('showChanges') === false, st && st.changes);
+    check('changes: the command turns it off again', st && !st.changes.base && st.changes.del.length === 0 && vscode.workspace.getConfiguration('texEye').get('showChanges') === false, st && st.changes);
     await doc.save();          // the file is as it started; the later checks build on that
     check('changes: the file itself was never touched by the view', fs.readFileSync(file, 'utf8') === original);
 
@@ -140,7 +140,7 @@ async function run() {
     fs.writeFileSync(path.join(dir, 'refs.bib'), '@book{knuth1984,\n  author = {Knuth, Donald E.},\n  title = {The {\\TeX}book},\n  year = 1984\n}\n@article{ab2020, author = "Ann Able and Bo von Baker and Cy Chan", year = {2020}}\n');
     const sub = path.join(dir, 'sub.tex');
     fs.writeFileSync(sub, 'A formula $\\foo + 1$, a reference \\eqref{eq:elsewhere}, and \\citet{knuth1984} with \\citep{ab2020}.\n');
-    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(sub), 'texVisual.editor');
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(sub), 'texEye.editor');
     let ss = null;
     for (let i = 0; i < 30; i++) {
       await sleep(400);
@@ -161,7 +161,7 @@ async function run() {
     fs.writeFileSync(path.join(dir, 'style', 'references.sty'), '\\RequirePackage[style=apa]{biblatex}\n\\addbibresource{refs.bib}\n');
     const split = path.join(dir, 'split.tex');
     fs.writeFileSync(split, '\\documentclass{article}\n\\usepackage{style/references}\n\\input{macros/coefficients.tex}\n\\begin{document}\nOur estimate is \\CoefThree{} \\parencite{knuth1984}.\n\\end{document}\n');
-    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(split), 'texVisual.editor');
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(split), 'texEye.editor');
     let ps = null;
     for (let i = 0; i < 30; i++) {
       await sleep(400);
@@ -180,17 +180,17 @@ async function run() {
     fs.writeFileSync(path.join(dir, 'house.sty'), '\\usetikzlibrary{positioning}\n\\definecolor{houseblue}{RGB}{0,57,90}\n');
     fs.writeFileSync(tikz, '\\documentclass{article}\n\\usepackage{tikz,fancyhdr}\n\\usepackage{house}\n\\renewcommand{\\headrulewidth}{0pt}\n\\begin{document}\nA diagram.\n\n'
       + '\\begin{figure}\n  \\centering\n  \\begin{tikzpicture}\n    \\node[draw=houseblue] (a) {Price~up: \\$5};\n    \\node[draw, right=1cm of a] (b) {End};\n    \\draw[->] (a) -- (b);\n  \\end{tikzpicture}\n  \\caption{Route}\n\\end{figure}\n\nAfter it.\n\\end{document}\n');
-    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(tikz), 'texVisual.editor');
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(tikz), 'texEye.editor');
     let ts = null;
     for (let i = 0; i < 20; i++) { await sleep(400); ts = await dbg({ op: 'state' }); if (ts && ts.text.includes('Price~up') && ts.captions.length) break; }
     await sleep(1500);
     ts = await dbg({ op: 'state' });
     check('TikZ: nothing is drawn while the setting is off', ts && ts.tikzPreview === false && ts.tikzPictures === 0, ts && { on: ts.tikzPreview, pictures: ts.tikzPictures });
-    await vscode.workspace.getConfiguration('texVisual').update('tikzPreview', true, vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration('texEye').update('tikzPreview', true, vscode.ConfigurationTarget.Global);
     for (let i = 0; i < 60; i++) { await sleep(500); ts = await dbg({ op: 'state' }); if (ts && (ts.tikzPictures > 0 || ts.tikzError)) break; }
     check('TikZ: a picture is drawn in the webview, with a library and a color from a local package', ts && ts.tikzPictures === 1 && !ts.tikzError,
       ts && { on: ts.tikzPreview, pictures: ts.tikzPictures, error: ts.tikzError, errors: ts.errors });
-    await vscode.workspace.getConfiguration('texVisual').update('tikzPreview', undefined, vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration('texEye').update('tikzPreview', undefined, vscode.ConfigurationTarget.Global);
     for (let i = 0; i < 10 && ts && ts.tikzPictures > 0; i++) { await sleep(300); ts = await dbg({ op: 'state' }); }
     check('TikZ: turning the setting off shows the source again', ts && ts.tikzPictures === 0, ts && ts.tikzPictures);
 
@@ -201,7 +201,7 @@ async function run() {
     fs.writeFileSync(tbl, '\\begin{tabular}{lc}\n\\toprule\nA & B \\\\\n\\midrule\n1 & 2 \\\\\n\\bottomrule\n\\end{tabular}\n');
     const host = path.join(dir, 'host.tex');
     fs.writeFileSync(host, '\\documentclass{article}\n\\begin{document}\nSee \\citet{knuth1984}.\n\\appendix\n\\renewcommand{\\thetable}{A\\arabic{table}}\n\\begin{table}\n\\caption{One}\n\\input{tables/one}\n\\end{table}\n\n\\bibliography{refs}\n\\end{document}\n');
-    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(host), 'texVisual.editor');
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(host), 'texEye.editor');
     let hs = null;
     for (let i = 0; i < 30; i++) {
       await sleep(400);
@@ -215,7 +215,7 @@ async function run() {
     let rows = 0;
     for (let i = 0; i < 30 && rows !== 3; i++) {
       await sleep(400);
-      rows = (await vscode.commands.executeCommand('texVisual._debug', { op: 'state' }) || {}).inputRows || 0;
+      rows = (await vscode.commands.executeCommand('texEye._debug', { op: 'state' }) || {}).inputRows || 0;
     }
     check('table redrawn when its file changes on disk', rows === 3, rows);
 
@@ -234,7 +234,7 @@ async function run() {
     // a tabular written in the document: the cell edit is an ordinary edit of the document
     const inl = path.join(dir, 'inline.tex');
     fs.writeFileSync(inl, '\\documentclass{article}\n\\begin{document}\n\\begin{tabular}{lc}\nA & B \\\\\n1 & 2 \\\\\n\\end{tabular}\n\\end{document}\n');
-    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(inl), 'texVisual.editor');
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(inl), 'texEye.editor');
     let is = null;
     for (let i = 0; i < 30; i++) { await sleep(300); is = await dbg({ op: 'state' }); if (is && is.text.includes('1 & 2') && is.cells.length === 4) break; }
     await dbg({ op: 'cell', table: 0, row: 1, col: 1, text: '$\\beta$', flush: true, wait: 500 });
@@ -246,7 +246,7 @@ async function run() {
     await vscode.commands.executeCommand('workbench.action.files.revert');
 
     // saving from the visual editor compiles. LaTeX Workshop builds only while a text editor is the
-    // active editor, so TeX Visual runs its recipe (a stand-in that leaves a file, see run.sh)
+    // active editor, so TeX Eye runs its recipe (a stand-in that leaves a file, see run.sh)
     const built = path.join(dir, 'tv-built.txt');
     await sleep(1200);
     try { fs.unlinkSync(built); } catch (e) { /* not there */ }

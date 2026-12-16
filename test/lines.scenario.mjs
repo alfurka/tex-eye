@@ -114,7 +114,7 @@ export default async function (t) {
   await page.setViewport(vp);
   await t.sleep(300);
 
-  // texVisual.lineNumbers turns them off, and the page gets its margin back
+  // texEye.lineNumbers turns them off, and the page gets its margin back
   const config = (lineNumbers) => page.evaluate((lineNumbers) => window.postMessage({ type: 'config', data: { fontSize: 16, maxWidth: 46, fontFamily: '', lineNumbers } }, '*'), lineNumbers);
   await config(false);
   await t.sleep(250);

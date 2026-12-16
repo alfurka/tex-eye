@@ -1,4 +1,4 @@
-// TeX Visual: an Overleaf-style visual editor for .tex files.
+// TeX Eye: an Overleaf-style visual editor for .tex files (forked from TeX Visual).
 // The webview (media/main.js) renders the document with CodeMirror + KaTeX; this file keeps
 // it in sync with the VS Code text document, which stays the single source of truth.
 const vscode = require('vscode');
@@ -8,15 +8,15 @@ const project = require('./lib/project');
 const build = require('./lib/build');
 const git = require('./lib/git');
 
-const VIEW_TYPE = 'texVisual.editor';
+const VIEW_TYPE = 'texEye.editor';
 
 function activate(context) {
-  const provider = new TexVisualProvider(context);
+  const provider = new TexEyeProvider(context);
   const openWith = (uri, side) => {
     const target = uri instanceof vscode.Uri ? uri
       : vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document.uri
         : activeTabUri();
-    if (!target) { vscode.window.showInformationMessage('TeX Visual: open a .tex file first.'); return undefined; }
+    if (!target) { vscode.window.showInformationMessage('TeX Eye: open a .tex file first.'); return undefined; }
     return vscode.commands.executeCommand('vscode.openWith', target, VIEW_TYPE, side ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
   };
   context.subscriptions.push(
@@ -24,25 +24,25 @@ function activate(context) {
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: true,
     }),
-    vscode.commands.registerCommand('texVisual.open', (uri) => openWith(uri, false)),
-    vscode.commands.registerCommand('texVisual.openToSide', (uri) => openWith(uri, true)),
-    vscode.commands.registerCommand('texVisual.toggleSource', () => provider.command('toggleSource')),
-    vscode.commands.registerCommand('texVisual.togglePreamble', () => provider.command('togglePreamble')),
-    vscode.commands.registerCommand('texVisual.showSource', () => provider.showSource()),
-    vscode.commands.registerCommand('texVisual.editAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
-    vscode.commands.registerCommand('texVisual.build', () => provider.buildCommand()),
-    vscode.commands.registerCommand('texVisual.toggleChanges', () => provider.toggleChanges()),
-    vscode.commands.registerCommand('texVisual.nextChange', () => provider.command('nextChange')),
-    vscode.commands.registerCommand('texVisual.previousChange', () => provider.command('previousChange')),
-    vscode.commands.registerCommand('texVisual.revertChange', () => provider.command('revertChange')),
-    vscode.commands.registerCommand('texVisual._debug', (payload) => provider.debug(payload)),
+    vscode.commands.registerCommand('texEye.open', (uri) => openWith(uri, false)),
+    vscode.commands.registerCommand('texEye.openToSide', (uri) => openWith(uri, true)),
+    vscode.commands.registerCommand('texEye.toggleSource', () => provider.command('toggleSource')),
+    vscode.commands.registerCommand('texEye.togglePreamble', () => provider.command('togglePreamble')),
+    vscode.commands.registerCommand('texEye.showSource', () => provider.showSource()),
+    vscode.commands.registerCommand('texEye.editAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
+    vscode.commands.registerCommand('texEye.build', () => provider.buildCommand()),
+    vscode.commands.registerCommand('texEye.toggleChanges', () => provider.toggleChanges()),
+    vscode.commands.registerCommand('texEye.nextChange', () => provider.command('nextChange')),
+    vscode.commands.registerCommand('texEye.previousChange', () => provider.command('previousChange')),
+    vscode.commands.registerCommand('texEye.revertChange', () => provider.command('revertChange')),
+    vscode.commands.registerCommand('texEye._debug', (payload) => provider.debug(payload)),
     vscode.workspace.onDidChangeTextDocument((e) => provider.onDocChange(e)),
     vscode.workspace.onDidSaveTextDocument((d) => provider.onDocSaved(d)),
     vscode.window.onDidChangeTextEditorSelection((e) => provider.onTextSelection(e)),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (!e.affectsConfiguration('texVisual')) return;
+      if (!e.affectsConfiguration('texEye')) return;
       provider.pushConfig();
-      if (e.affectsConfiguration('texVisual.showChanges') || e.affectsConfiguration('texVisual.changesBase')) provider.refreshBases();
+      if (e.affectsConfiguration('texEye.showChanges') || e.affectsConfiguration('texEye.changesBase')) provider.refreshBases();
     }),
     // a commit made in a terminal while the window was away: the watcher on the repository usually tells, this always does
     vscode.window.onDidChangeWindowState((w) => { if (w.focused) provider.refreshBases(); }),
@@ -106,14 +106,14 @@ function gatherExternal(document) {
 
 // ---------------------------------------------------------------- provider
 
-class TexVisualProvider {
+class TexEyeProvider {
   constructor(context) {
     this.context = context;
     this.panels = new Set();
     this.lastActive = null;
     this.debugWaiters = new Map();
     this.debugId = 0;
-    this.log = vscode.window.createOutputChannel('TeX Visual');
+    this.log = vscode.window.createOutputChannel('TeX Eye');
     this.building = null;        // the panel whose project is being compiled
     this.buildAgain = null;      // saved again while that ran: compile once more afterwards
     this.buildChild = null;
@@ -124,7 +124,7 @@ class TexVisualProvider {
   }
 
   config() {
-    const c = vscode.workspace.getConfiguration('texVisual');
+    const c = vscode.workspace.getConfiguration('texEye');
     return {
       tikzPreview: c.get('tikzPreview', false),
       fontSize: c.get('fontSize', 16),
@@ -296,7 +296,7 @@ class TexVisualProvider {
   /** A cell of a table kept in another file was edited in the visual editor: write it there. */
   async editInput(st, m) {
     const refuse = (why) => {
-      vscode.window.showWarningMessage(`TeX Visual: ${m.path} was not changed (${why}).`);
+      vscode.window.showWarningMessage(`TeX Eye: ${m.path} was not changed (${why}).`);
       st.externalSig = null;                 // send the real content back
       this.scheduleRefresh(st, 0);
     };
@@ -328,7 +328,7 @@ class TexVisualProvider {
 
   buildOnSave(document) {
     if (this.quietSave || vscode.window.activeTextEditor) return;      // LaTeX Workshop takes this save itself
-    if (!vscode.workspace.getConfiguration('texVisual').get('buildOnSave', true)) return;
+    if (!vscode.workspace.getConfiguration('texEye').get('buildOnSave', true)) return;
     const st = [...this.panels].find((s) => s.panel.active);
     if (!st || st.document.uri.scheme !== 'file') return;
     // the file in the visual editor, or one it \input's (a table cell edited there is saved to its own file)
@@ -356,8 +356,8 @@ class TexVisualProvider {
     const complain = (text) => {
       this.log.appendLine('[build] ' + text);
       // while typing with auto-save a broken state comes and goes: say it once, then stay in the status bar
-      if (auto && this.buildFailed) { vscode.window.setStatusBarMessage('$(warning) TeX Visual: ' + text, 6000); return; }
-      vscode.window.showWarningMessage('TeX Visual: ' + text, 'Show Log').then((pick) => { if (pick) this.log.show(true); });
+      if (auto && this.buildFailed) { vscode.window.setStatusBarMessage('$(warning) TeX Eye: ' + text, 6000); return; }
+      vscode.window.showWarningMessage('TeX Eye: ' + text, 'Show Log').then((pick) => { if (pick) this.log.show(true); });
     };
     try {
       const file = st.document.uri.fsPath, text = st.document.getText();
@@ -379,18 +379,18 @@ class TexVisualProvider {
         cwd: fromFolder ? path.resolve(folder ? folder.uri.fsPath : path.dirname(rootFile), fromFolder) : path.dirname(rootFile),
       }, rootText);
       if (plan.error) {
-        if (!auto) complain(plan.error + ' (TeX Visual compiles with the recipes of the LaTeX Workshop extension).');
+        if (!auto) complain(plan.error + ' (TeX Eye compiles with the recipes of the LaTeX Workshop extension).');
         return;
       }
       this.log.appendLine(`\n[build] ${rootFile} · recipe "${plan.recipe}"`);
       const res = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Window, title: `TeX Visual: building ${path.basename(rootFile)}` },
+        { location: vscode.ProgressLocation.Window, title: `TeX Eye: building ${path.basename(rootFile)}` },
         () => build.run(plan, (s) => this.log.append(s), { onSpawn: (child) => { this.buildChild = child; } }));
       this.buildChild = null;
       if (res.ok) {
         this.buildFailed = false;
         this.log.appendLine('[build] done');
-        vscode.window.setStatusBarMessage(`$(check) TeX Visual: built ${path.basename(rootFile)}`, 4000);
+        vscode.window.setStatusBarMessage(`$(check) TeX Eye: built ${path.basename(rootFile)}`, 4000);
       } else {
         complain(`the build of ${path.basename(rootFile)} failed at ${res.step} (${res.error || 'exit code ' + res.code}).`);
         this.buildFailed = true;
@@ -426,14 +426,14 @@ class TexVisualProvider {
 
   // ---- changes since a commit
   //
-  // The page compares what is typed with the text the file had at a commit (texVisual.changesBase, HEAD unless
+  // The page compares what is typed with the text the file had at a commit (texEye.changesBase, HEAD unless
   // set) and marks the difference. Here that text is read with git and sent, again whenever the commit it names
   // may have moved: something in the repository's own directory changed, or the window came back.
 
   /** Send a panel the committed text of its file, or null when the view of changes is off or there is none. */
   async refreshBase(st) {
     if (!st.ready || !this.panels.has(st)) return;
-    const c = vscode.workspace.getConfiguration('texVisual', st.document.uri);
+    const c = vscode.workspace.getConfiguration('texEye', st.document.uri);
     const seq = ++st.baseSeq;
     let text = null, why = 'off';
     if (c.get('showChanges', false)) {
@@ -473,7 +473,7 @@ class TexVisualProvider {
 
   async toggleChanges() {
     const st = this.activePanel();
-    const c = vscode.workspace.getConfiguration('texVisual', st ? st.document.uri : undefined);
+    const c = vscode.workspace.getConfiguration('texEye', st ? st.document.uri : undefined);
     const on = !c.get('showChanges', false);
     const at = c.inspect('showChanges');
     const target = at && at.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
@@ -487,11 +487,11 @@ class TexVisualProvider {
     const why = {
       repo: `${name} is not in a git repository, so there is no commit to compare it with.`,
       git: 'git was not found, so there is no commit to compare with.',
-      ref: `"${ref}" (texVisual.changesBase) is not a revision git can read.`,
+      ref: `"${ref}" (texEye.changesBase) is not a revision git can read.`,
       commit: ref === 'HEAD' ? 'This repository has no commit yet.' : `This repository has no commit named ${ref}.`,
       file: `${name} is not in ${commit}: all of it is new.`,
     }[st.baseWhy] || (st.base === normText(st.document) ? `${name} is as it was at ${commit}.` : null);
-    if (why) vscode.window.setStatusBarMessage('TeX Visual: ' + why, 8000);
+    if (why) vscode.window.setStatusBarMessage('TeX Eye: ' + why, 8000);
   }
 
   // ---- keeping the visual pane and a text editor on the same document aligned
@@ -534,7 +534,7 @@ class TexVisualProvider {
         return;
       }
     }
-    vscode.window.showWarningMessage(`TeX Visual: cannot find ${rel}`);
+    vscode.window.showWarningMessage(`TeX Eye: cannot find ${rel}`);
   }
 
   activePanel() {

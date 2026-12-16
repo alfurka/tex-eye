@@ -1,4 +1,4 @@
-# Pushing a tag like v0.2.0 builds the extension and publishes tex-visual.vsix as a GitHub release,
+# Pushing a tag like v0.7.0 builds the extension and publishes tex-eye.vsix as a GitHub release,
 # with that version's section of CHANGELOG.md as the release notes.
 name: Release
 on:
@@ -25,4 +25,4 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" tex-visual.vsix --title "TeX Visual ${GITHUB_REF_NAME#v}" --notes-file release-notes.md --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" tex-eye.vsix --title "TeX Eye ${GITHUB_REF_NAME#v}" --notes-file release-notes.md --generate-notes

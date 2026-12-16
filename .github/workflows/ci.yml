@@ -17,5 +17,5 @@ jobs:
       - run: npm run package
       - uses: actions/upload-artifact@v7
         with:
-          name: tex-visual-vsix
-          path: tex-visual.vsix
+          name: tex-eye-vsix
+          path: tex-eye.vsix

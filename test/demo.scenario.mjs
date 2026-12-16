@@ -69,7 +69,7 @@ export default async function (t) {
   await t.shot('demo-title');
   await clickOn('.tv-author');
   src = await shown();
-  t.assert(src.includes('\\author{TeX Visual demo}') && !src.includes('\\title{'), 'a click on the authors shows \\author{…} instead');
+  t.assert(src.includes('\\author{TeX Eye demo}') && !src.includes('\\title{'), 'a click on the authors shows \\author{…} instead');
   await page.keyboard.press('ArrowUp');
   await t.sleep(250);
   t.assert((await shown()).includes('\\usepackage'), 'moving on into the preamble opens all of it');

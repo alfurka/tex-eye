@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0
+
+Forked from [TeX Visual](https://github.com/hugosantanna/tex-visual) (0.6.2) into **TeX Eye**
+(`alfurka/tex-eye`, `texEye.*` commands and settings).
+
+- Reworked the inline git diff engine so highlights stay accurate while typing and no longer drift
+  or require toggling diff mode off and back on. Keeps exact byte-aligned gaps across reflowed
+  whitespace, avoids merging unrelated changes across math delimiters, braces, or paragraph breaks,
+  and handles inline formatting edits (`\textbf` to `\textit`, wrapping text in formatting macros).
+- Dual line numbers when git changes are shown: the left column displays the committed line number
+  beside the current line number, aligned across insertions and deletions.
+- Per-change **Revert**: hover or click any highlighted addition, edit, deleted text, or margin
+  change bar (or run **TeX Eye: Revert Change at Cursor**) to revert that individual block back to
+  the committed text.
+- Fixed narrow split-pane wrapping: wide tables now scroll inside their own container without
+  pushing surrounding prose past the pane edge.
+- Added formatted bibliography previews on citation hover tooltips, `Cmd+/` (`Ctrl+/`) line comment
+  toggling, `\subref{` completion, `\begingroup`/`\endgroup` hiding, dotted figure filenames
+  (such as `fig.v2`), `\graphicspath` cache invalidation, git worktree watching, unclosed math
+  delimiter guards, and brace-aware BibTeX `and` splitting for corporate authors.
+
 ## 0.6.2
 
 - A table whose rows a macro of your own writes is drawn as a table. With

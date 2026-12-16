@@ -221,7 +221,7 @@ const highlight = HighlightStyle.define([
 const darkCompartment = new Compartment();
 const linesCompartment = new Compartment();
 let tikzPreview = false;
-let showLines = true;      // texVisual.lineNumbers
+let showLines = true;      // texEye.lineNumbers
 const isDark = () => /vscode-dark|vscode-high-contrast(?!-light)/.test(document.body.className) || document.body.dataset.theme === 'dark';
 
 let cursorTimer = null;
