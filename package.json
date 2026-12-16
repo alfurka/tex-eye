@@ -112,6 +112,11 @@
         "command": "texVisual.previousChange",
         "title": "Go to Previous Change",
         "category": "TeX Visual"
+      },
+      {
+        "command": "texVisual.revertChange",
+        "title": "Revert Change at Cursor",
+        "category": "TeX Visual"
       }
     ],
     "menus": {
@@ -182,6 +187,10 @@
         {
           "command": "texVisual.previousChange",
           "when": "activeCustomEditorId == 'texVisual.editor'"
+        },
+        {
+          "command": "texVisual.revertChange",
+          "when": "activeCustomEditorId == 'texVisual.editor' && config.texVisual.showChanges"
         }
       ]
     },

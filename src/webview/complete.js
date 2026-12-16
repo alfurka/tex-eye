@@ -70,7 +70,7 @@ const commandOptions = COMMANDS.map(([name, tail, detail]) => {
 
 export function texComplete(context) {
   const st = context.state;
-  let m = context.matchBefore(/\\(?:eq|c|C|auto|page|name|v)?ref\{[^{}]*$/);
+  let m = context.matchBefore(/\\(?:eq|c|C|auto|page|name|v|sub)?ref\{[^{}]*$/);
   if (m) {
     const { num } = st.field(parseField);
     const aux = st.field(externalField).aux;
@@ -107,7 +107,11 @@ export function texComplete(context) {
   m = context.matchBefore(/\\[a-zA-Z]*$/);
   if (m && (context.explicit || m.text.length >= 3)) {
     const { sc } = st.field(parseField);
-    const own = sc.meta.defs.filter((d) => /^\\[a-zA-Z]+$/.test(d.name)).map((d) => ({ label: d.name, detail: 'macro', type: 'function' }));
+    const seen = new Set();
+    const own = [];
+    for (const d of sc.meta.defs) {
+      if (/^\\[a-zA-Z]+$/.test(d.name) && !seen.has(d.name)) { seen.add(d.name); own.push({ label: d.name, detail: 'macro', type: 'function' }); }
+    }
     return { from: m.from, options: [...own, ...commandOptions], validFor: /^\\[a-zA-Z]*$/ };
   }
   return null;

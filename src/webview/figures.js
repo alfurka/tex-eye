@@ -17,7 +17,7 @@ function pdfModule() {
 }
 
 function candidates(path, dirs) {
-  const exts = /\.[a-zA-Z0-9]{2,4}$/.test(path) ? [''] : ['.pdf', '.png', '.jpg', '.jpeg', '.svg'];
+  const exts = /\.(pdf|png|jpe?g|gif|svg|webp|bmp|eps)$/i.test(path) ? [''] : ['.pdf', '.png', '.jpg', '.jpeg', '.svg'];
   const out = [];
   for (const d of ['', ...dirs]) for (const e of exts) out.push(d + path + e);
   return out;
@@ -69,8 +69,8 @@ export class FigureWidget extends WidgetType {
     super();
     this.path = path; this.opt = opt || ''; this.base = base || ''; this.dirs = dirs || [];
     this.gen = gen; this.block = block;
-    this.key = [path, this.opt, this.base, gen, block].join('|');
-    this.cacheKey = [this.base, path].join('|');
+    this.key = [path, this.opt, this.base, this.dirs.join(','), gen, block].join('|');
+    this.cacheKey = [this.base, path, this.dirs.join(',')].join('|');
   }
   eq(o) { return o.key === this.key; }
   toDOM(view) {

@@ -129,3 +129,9 @@ test('a package that redefines \\documentclass in a macro of its own is still re
   assert.equal(meta.textMacros.who, 'me');
   assert.ok(meta.tikzSetup.includes('\\usetikzlibrary{arrows.meta}'), 'and its TikZ libraries reach a picture');
 });
+
+test('corporate BibTeX authors in braces with "and" stay intact', () => {
+  const bib = {};
+  project.parseBib('@techreport{wb2024,\n  author = {{World Bank and IMF}},\n  title = {Outlook},\n  year = {2024}\n}\n', bib);
+  assert.equal(bib.wb2024.a, 'World Bank and IMF');
+});

@@ -523,8 +523,8 @@ export function scan(text, opts = {}) {
         continue;
       }
       if (c1 === 40 || c1 === 91) { // \( or \[
-        const close = c1 === 40 ? '\\)' : '\\]';
-        const e = text.indexOf(close, i + 2);
+        const close = c1 === 40 ? 41 : 93;
+        const e = findMathDelim(i + 2, close);
         if (e >= 0) {
           push({ type: 'math', display: c1 === 91, from: i, to: e + 2, body: { from: i + 2, to: e } });
           i = e + 2;
@@ -635,6 +635,19 @@ export function scan(text, opts = {}) {
       if (ch === 36) {
         if (!dbl) return j;
         if (text.charCodeAt(j + 1) === 36) return j;
+      }
+    }
+    return -1;
+  }
+
+  function findMathDelim(j, closeCode) {
+    for (; j < n; j++) {
+      const ch = text.charCodeAt(j);
+      if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return -1; j = nl - 1; continue; }
+      if (ch === 10 && /^[ \t]*\n/.test(text.slice(j + 1, j + 80))) return -1; // paragraph break
+      if (ch === 92) {
+        if (text.charCodeAt(j + 1) === closeCode) return j;
+        j++;
       }
     }
     return -1;
@@ -1058,7 +1071,7 @@ export function today() {
 
 const ROMAN = [['m', 1000], ['cm', 900], ['d', 500], ['cd', 400], ['c', 100], ['xc', 90], ['l', 50], ['xl', 40], ['x', 10], ['ix', 9], ['v', 5], ['iv', 4], ['i', 1]];
 function roman(n) { let s = ''; for (const [r, v] of ROMAN) while (n >= v) { s += r; n -= v; } return s; }
-const alpha = (n) => String.fromCharCode(96 + ((n - 1) % 26) + 1);
+const alpha = (n) => (n > 0 ? String.fromCharCode(96 + ((n - 1) % 26) + 1) : '');
 
 /** Split display-math source into rows at top-level \\ (outside braces and inner environments). */
 export function splitRows(src) {

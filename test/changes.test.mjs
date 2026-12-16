@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
-import { diffField, setDiffBase, changeList, changedLines, removedHtml } from '../src/webview/changes.js';
+import { diffField, setDiffBase, changeList, changedLines, removedHtml, oldLineFor } from '../src/webview/changes.js';
 
 /** The changes from `before` (committed) to `after` (in the editor), as [removed, added] pairs. */
 function state(before, after) {
@@ -104,4 +104,66 @@ test('removed fragments with unclosed braces still render', () => {
   assert.equal(removedHtml('}', {}), '}');
   assert.equal(removedHtml('foo $x + 1', {}), 'foo $x + 1');
   assert.equal(removedHtml('\\begin{itemize} a', {}), '\\begin{itemize} a');
+});
+
+test('adding or removing a command after a word does not mark the word before it', () => {
+  assert.deepEqual(pairs('We show this.\n', 'We show this\\footnote{note}.\n'), [['', '\\footnote{note}']]);
+  assert.deepEqual(pairs('We show this\\footnote{note}.\n', 'We show this.\n'), [['\\footnote{note}', '']]);
+  assert.deepEqual(pairs('We get 2\\pi here.\n', 'We get 2\\tau here.\n'), [['\\pi', '\\tau']]);
+});
+
+test('changes never merge across math delimiters, LaTeX commands, braces, or sentences', () => {
+  assert.deepEqual(pairs('estimated $\\beta_1$ here.\n', 'computed $\\gamma_2$ here.\n'), [['estimated', 'computed'], ['\\beta_1', '\\gamma_2']]);
+  assert.deepEqual(pairs('equation \\ref{eq:first} holds.\n', 'identity \\ref{eq:second} holds.\n'), [['equation', 'identity'], ['first', 'second']]);
+  assert.deepEqual(pairs('important \\emph{positive} results.\n', 'significant \\emph{negative} results.\n'), [['important', 'significant'], ['positive', 'negative']]);
+  assert.deepEqual(pairs('Old. Bad.\n', 'New. Good.\n'), [['Old', 'New'], ['Bad', 'Good']]);
+  assert.deepEqual(pairs('First.\n\nOld sentence.\n', 'First.\n  \nNew sentence.\n'), [['Old', 'New']]);
+});
+
+test('live incremental edits stay identical to a fresh diff even after upstream whitespace changes', () => {
+  const filler = 'An unchanged sentence filling up space in this paper so that downstream edits cross the incremental window.\n'.repeat(15);
+  const base = 'First line\n  indented continuation.\n\n' + filler + '\nThe effect is 0.12 in the baseline.\n';
+  const start = 'First line indented continuation.\n\n' + filler + '\nThe effect is 0.12 in the baseline.\n';
+  let s = state(base, start);
+  assert.deepEqual(changeList(s), []);
+  const at = start.indexOf('0.12');
+  s = s.update({ changes: { from: at, to: at + 4, insert: '0.15' } }).state;
+  const live = changeList(s).map((c) => [c.from, c.to, c.del, c.ins]);
+  const fresh = changeList(state(base, s.doc.toString())).map((c) => [c.from, c.to, c.del, c.ins]);
+  assert.deepEqual(live, fresh);
+  assert.deepEqual(live.map((x) => [x[2], x[3]]), [['0.12', '0.15']]);
+
+  // Also exercise the large-document (>80 KB) windowed incremental update path and verify byte-identical gaps.
+  const bigFiller = 'A standard paragraph discussing wages, employment, and robustness checks across subsamples.\n'.repeat(600);
+  const bigBase = 'Top line\n  wrapped continuation.\n\n' + bigFiller + '\nBottom coefficient is 0.42.\n';
+  const bigStart = 'Top line wrapped continuation.\n\n' + bigFiller + '\nBottom coefficient is 0.42.\n';
+  let bs = state(bigBase, bigStart);
+  const bat = bigStart.indexOf('0.42');
+  bs = bs.update({ changes: { from: bat, to: bat + 4, insert: '0.99' } }).state;
+  // Verify exact byte-identity invariant on every gap of diffField.changes
+  const d = bs.field(diffField);
+  let pa = 0, pb = 0;
+  for (const ch of d.changes) {
+    assert.equal(d.base.sliceString(pa, ch.fromA), bs.doc.sliceString(pb, ch.fromB), 'gap must be byte-identical');
+    pa = ch.toA; pb = ch.toB;
+  }
+  assert.equal(d.base.sliceString(pa), bs.doc.sliceString(pb), 'trailing gap must be byte-identical');
+  assert.deepEqual(changeList(bs).map((c) => [c.del, c.ins]), [['0.42', '0.99']]);
+});
+
+test('oldLineFor maps current lines back to committed line numbers accurately', () => {
+  const mapAll = (before, after) => {
+    const s = state(before, after), d = s.field(diffField);
+    return Array.from({ length: s.doc.lines }, (_, i) => oldLineFor(d, s.doc, s.doc.line(i + 1)));
+  };
+  // 1 line replaced by 3 lines
+  assert.deepEqual(mapAll('Keep.\nOld one.\nTail.', 'Keep.\nNew one.\nNew two.\nNew three.\nTail.'), [1, 2, null, null, 3]);
+  // pure insertion of a new line
+  assert.deepEqual(mapAll('A\nB\n', 'A\nNEW\nB\n'), [1, null, 2, 3]);
+  // pure deletion of 2 lines
+  assert.deepEqual(mapAll('A\nB\nC\nD\n', 'A\nD\n'), [1, 4, 5]);
+  // insertion at the start of an existing line keeps its old line number
+  assert.deepEqual(mapAll('hello world\n', 'oh hello world\n'), [1, 2]);
+  // wrapped paragraph shifts downstream old line numbers accurately
+  assert.deepEqual(mapAll('First line\nsecond line.\nNext.\n', 'First line second line.\nNext.\n'), [1, 3, 4]);
 });

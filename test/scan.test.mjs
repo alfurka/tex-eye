@@ -46,12 +46,16 @@ test('align rows are tagged individually and labels stripped', () => {
 });
 
 test('unfinished input never produces a token that runs past it', () => {
-  for (const frag of ['$x', '\\begin{equation} a=b', '\\emph{open', '\\section{', '$$', '\\[ x', '\\begin{tabular}{ll} a & b']) {
-    const s = scan('\\begin{document}\n' + frag + '\n\nNext paragraph with $y$.\n');
+  for (const frag of ['$x', '\\begin{equation} a=b', '\\emph{open', '\\section{', '$$', '\\[ x', '\\( x', '\\begin{tabular}{ll} a & b']) {
+    const s = scan('\\begin{document}\n' + frag + '\n\nNext paragraph with $y$ and \\[ z \\].\n');
     const math = s.tokens.filter((t) => t.type === 'math');
-    assert.equal(math.length, 1, frag);
+    assert.equal(math.length, 2, frag);
     assert.equal(math[0].to - math[0].from, 3, frag);
   }
+  const s = scan('\\begin{document}\n\\[\n% \\] commented close\na + b\n\\]\n');
+  const math = s.tokens.filter((t) => t.type === 'math');
+  assert.equal(math.length, 1);
+  assert.match(math[0].body ? '\\begin{document}\n\\[\n% \\] commented close\na + b\n\\]\n'.slice(math[0].body.from, math[0].body.to) : '', /a \+ b/);
 });
 
 test('splitRows ignores \\\\ inside nested environments and braces', () => {

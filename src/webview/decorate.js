@@ -488,7 +488,7 @@ const STYLE_CLASS = {
   fn: 'tv-fn', caption: 'tv-caption-text', href: 'tv-link', sup: 'tv-sup', sub: 'tv-sub',
   strike: 'tv-strike',
 };
-const HIDE_INLINE = Decoration.replace({});
+export const HIDE_INLINE = Decoration.replace({});
 const HIDE_BLOCK = Decoration.replace({ block: true });
 const JOIN = Decoration.replace({ widget: new JoinWidget() });
 // CodeMirror measures its default line height by picking the first short plain-text .cm-line in
@@ -685,7 +685,14 @@ function build(state) {
         skip = t.to;
         const src = doc.sliceString(t.from, t.to);
         const html = cachedTable(src, () => tabularHtml(src, ctx));
-        const o = own(t.from, t.to);
+        let o = own(t.from, t.to);
+        if (!o) {
+          // A table wrapped on its own line in \resizebox{…}{…}{\begin{tabular}…\end{tabular}} is still a block table.
+          const wrap = sc.tokens.find((u) => u.type === 'style' && u.inner && u.inner.from <= t.from && t.to <= u.inner.to &&
+            doc.lineAt(u.from).number === doc.lineAt(t.from).number &&
+            !/\S/.test(doc.sliceString(u.inner.from, t.from)) && !/\S/.test(doc.sliceString(t.to, u.inner.to)));
+          if (wrap) o = own(wrap.from, wrap.to);
+        }
         if (!html) { eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line')); break; }
         if (!o) { // shares its line with other material (a panel heading, a box around it): draw it in place
           if (touch(t.from, t.to)) mark(t.from, t.to, 'tv-src');
@@ -694,10 +701,10 @@ function build(state) {
         }
         const fsAttrs = sizeAt(t.from);
         const est = 30 + src.split('\\\\').length * 26;
-        if (!touch(t.from, t.to)) {
+        if (!touch(o.from, o.to)) {
           widget(o.from, o.to, new TableWidget(html, 'tv-tablewrap', 'div', est, fsAttrs), true);
         } else {
-          eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line'));
+          eachLine(o.from, o.to, (l) => addLine(l.from, 'tv-src-line'));
           rep(o.to, o.to, Decoration.widget({ widget: new HtmlWidget(html, 'tv-tablewrap tv-preview', 'div', est, fsAttrs), block: true, side: 1 }));
         }
         break;
@@ -781,8 +788,13 @@ function build(state) {
       case 'cite': {
         if (touch(t.from, t.to)) { mark(t.from, t.to, 'tv-src'); break; }
         const info = ctx.citeInfo(t);
+        const refs = t.keys.map((k) => {
+          const r = ext.bib[k] && ext.bib[k].r;
+          return r ? texToHtml(r, { meta: sc.meta }).replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"') : null;
+        }).filter(Boolean);
+        const title = refs.length ? refs.join('\n') + `\n\\${t.name}{${t.keys.join(',')}}` : `\\${t.name}{${t.keys.join(',')}}`;
         widget(t.from, t.to, new HtmlWidget(info.html, 'tv-cite' + (info.missing ? ' tv-missing' : ''), 'span', -1,
-          { 'data-cite': t.keys[0], title: `\\${t.name}{${t.keys.join(',')}}` }));
+          { 'data-cite': t.keys[0], title }));
         break;
       }
       case 'label': {

@@ -34,6 +34,7 @@ function activate(context) {
     vscode.commands.registerCommand('texVisual.toggleChanges', () => provider.toggleChanges()),
     vscode.commands.registerCommand('texVisual.nextChange', () => provider.command('nextChange')),
     vscode.commands.registerCommand('texVisual.previousChange', () => provider.command('previousChange')),
+    vscode.commands.registerCommand('texVisual.revertChange', () => provider.command('revertChange')),
     vscode.commands.registerCommand('texVisual._debug', (payload) => provider.debug(payload)),
     vscode.workspace.onDidChangeTextDocument((e) => provider.onDocChange(e)),
     vscode.workspace.onDidSaveTextDocument((d) => provider.onDocSaved(d)),
@@ -455,16 +456,19 @@ class TexVisualProvider {
   async watchRepository(st) {
     if (st.gitWatch) return;
     const taken = st.gitWatch = { dispose() {} };          // held, while git is asked where the repository is
-    const dir = await git.gitDir(st.document.uri.fsPath, gitBin());
+    const dirs = await git.gitDirs(st.document.uri.fsPath, gitBin());
     if (!this.panels.has(st) || st.gitWatch !== taken) return;      // closed, or the view turned off, meanwhile
-    if (!dir) { st.gitWatch = null; return; }
-    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '{HEAD,packed-refs,logs/HEAD,refs/**}'));
+    if (!dirs.length) { st.gitWatch = null; return; }
     const again = () => {
       if (st.baseTimer) clearTimeout(st.baseTimer);
       st.baseTimer = setTimeout(() => { st.baseTimer = null; this.refreshBase(st); }, 300);
     };
-    watcher.onDidChange(again); watcher.onDidCreate(again); watcher.onDidDelete(again);
-    st.gitWatch = watcher;
+    const watchers = dirs.map((dir) => {
+      const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '{HEAD,packed-refs,logs/HEAD,refs/**}'));
+      w.onDidChange(again); w.onDidCreate(again); w.onDidDelete(again);
+      return w;
+    });
+    st.gitWatch = { dispose() { for (const w of watchers) w.dispose(); } };
   }
 
   async toggleChanges() {

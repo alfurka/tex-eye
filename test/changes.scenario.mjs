@@ -95,7 +95,78 @@ export default async function ({ page, goto, assert, sleep, shot, state }) {
   assert(await page.evaluate(() => window.__tv.view.state.selection.main.head) === stops[1], 'and back to the one before');
   await away();
 
+  // dual line numbers: shown when diff is active, omitted on purely added lines, shifted accurately below
+  const dualLines = () => page.evaluate(() => {
+    const news = [...document.querySelectorAll('.tv-lineno')].map((e) => { const r = e.getBoundingClientRect(); return { n: Number(e.textContent), y: (r.top + r.bottom) / 2, left: r.left, right: r.right }; });
+    const olds = [...document.querySelectorAll('.tv-lineno-old')].map((e) => { const r = e.getBoundingClientRect(); return { n: Number(e.textContent), y: (r.top + r.bottom) / 2, left: r.left, right: r.right }; });
+    return { news, olds, hasCls: !!document.querySelector('.tv-diff-numbered') };
+  });
+  let dl = await dualLines();
+  assert(dl.hasCls && dl.olds.length > 5 && dl.olds.every((o) => {
+    const pair = dl.news.find((n) => Math.abs(n.y - o.y) < 3);
+    return pair && o.right < pair.left - 2;
+  }), 'dual line numbers sit cleanly to the left of current line numbers without overlap');
+  // insert a new paragraph above "The end." and confirm the added paragraph has no old number while "The end." keeps its old number (30) at new line 32
+  await change('The end.', 'Added paragraph one.\n\nThe end.');
+  await sleep(150);
+  dl = await dualLines();
+  const endNew = await lineOf('The end.');
+  const endPair = dl.news.find((n) => n.n === endNew);
+  const endOld = endPair && dl.olds.find((o) => Math.abs(o.y - endPair.y) < 3);
+  const addedPair = dl.news.find((n) => n.n === endNew - 2);
+  const addedOld = addedPair && dl.olds.find((o) => Math.abs(o.y - addedPair.y) < 3);
+  assert(endNew === 32 && endOld && endOld.n === 30 && !addedOld,
+    `dual line numbers shift accurately on additions (end: old=${endOld && endOld.n}, new=${endNew}; addedOld=${addedOld && addedOld.n})`);
+
+  // hover over a highlighted change shows the Revert popover, and clicking Revert restores only that change
+  const insPt = await page.evaluate(() => {
+    const el = [...document.querySelectorAll('ins.tv-ins')].find((e) => e.textContent.includes('is positively associated with'));
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  assert(!!insPt, 'found highlighted insertion to hover');
+  await page.mouse.move(insPt.x, insPt.y);
+  await sleep(250);
+  const tipVisible = await page.evaluate(() => !!document.querySelector('.tv-chg-tip .tv-chg-revert'));
+  assert(tipVisible, 'hovering over a highlighted change opens the Revert popover');
+  await shot('changes-revert');
+  const revPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.click(revPt.x, revPt.y);
+  await sleep(150);
+  const docAfterHoverRevert = await page.evaluate(() => window.__tv.view.state.doc.toString());
+  assert(docAfterHoverRevert.includes('significantly improves') && !docAfterHoverRevert.includes('is positively associated with') && docAfterHoverRevert.includes('Added paragraph one.'),
+    'clicking Revert restores only that single change and leaves other changes intact');
+
+  // clicking a margin diff bar beside a modified display equation opens the Revert popover and reverts it
+  const eqBarPt = await page.evaluate(() => {
+    const eq = document.querySelector('.tv-display');
+    if (!eq) return null;
+    eq.scrollIntoView({ block: 'center' });
+    const er = eq.getBoundingClientRect();
+    const bar = [...document.querySelectorAll('.tv-chgbar')].find((b) => { const r = b.getBoundingClientRect(); return r.top >= er.top - 4 && r.bottom <= er.bottom + 4; });
+    if (!bar) return null;
+    const r = bar.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  assert(!!eqBarPt, 'found margin diff bar beside display equation');
+  await page.mouse.click(eqBarPt.x, eqBarPt.y);
+  await sleep(150);
+  assert(await page.evaluate(() => !!document.querySelector('.tv-chg-tip .tv-chg-revert')), 'clicking a margin bar opens the Revert popover');
+  const eqRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.click(eqRevPt.x, eqRevPt.y);
+  await sleep(150);
+  assert(await page.evaluate(() => !window.__tv.view.state.doc.toString().includes('\\gamma_t')), 'reverting from the display equation margin bar restores the equation');
+
+  // revertChange command reverts the change at the cursor after gotoChange
+  await goto('Added paragraph one.', 0);
+  await command('revertChange');
+  await sleep(150);
+  assert(await page.evaluate(() => !window.__tv.view.state.doc.toString().includes('Added paragraph one.')), 'revertChange command reverts the change under the cursor');
+
   // the raw source shows the same changes
+  await change('significantly improves', 'is positively associated with');
   await page.evaluate(() => window.__tv.toggleSource());
   c = await ch();
   assert(c.ins.includes('is positively associated with') && c.del.includes('significantly improves') && c.mod.length === 0, 'in the raw source every change shows as text: ' + JSON.stringify(c.ins));
@@ -110,6 +181,7 @@ export default async function ({ page, goto, assert, sleep, shot, state }) {
   assert(c.count === 1 && c.ins.join('').trim() === 'very', 'and the next edit is the first change again: ' + JSON.stringify(c.ins));
   await send(null);
   c = await ch();
-  assert(!c.base && !c.ins.length && !c.bars.length, 'turned off, the page is as it was');
+  dl = await dualLines();
+  assert(!c.base && !c.ins.length && !c.bars.length && !dl.hasCls && dl.olds.length === 0, 'turned off, the page and single line numbers are back as they were');
   assert((await state()).errors.length === 0, 'no script errors');
 }

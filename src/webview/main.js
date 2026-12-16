@@ -16,7 +16,7 @@ import { figureStats, invalidateAssets } from './figures.js';
 import { texComplete } from './complete.js';
 import { disableTikz, tikzError } from './tikz.js';
 import { lineNumbers } from './lines.js';
-import { changes, setDiffBase, diffField, changeList, changedLines, gotoChange } from './changes.js';
+import { changes, setDiffBase, diffField, changeList, changedLines, gotoChange, revertChange } from './changes.js';
 
 const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
 const post = (m) => { if (vscode) vscode.postMessage(m); };
@@ -307,6 +307,7 @@ function debugState() {
     refs: [...root.querySelectorAll('.tv-ref')].map((n) => n.textContent),
     cites: [...root.querySelectorAll('.tv-cite')].map((n) => n.textContent),
     lineNumbers: [...root.querySelectorAll('.tv-lineno')].map((n) => Number(n.textContent)),
+    oldLineNumbers: [...root.querySelectorAll('.tv-lineno-old')].map((n) => Number(n.textContent)),
     tikzError,
     tikzPreview,
     changes: {
@@ -350,6 +351,7 @@ window.addEventListener('message', (e) => {
       if (msg.name === 'toggleSource') toggleSource();
       else if (msg.name === 'nextChange') gotoChange(view, 1);
       else if (msg.name === 'previousChange') gotoChange(view, -1);
+      else if (msg.name === 'revertChange') revertChange(view);
       else if (msg.name === 'togglePreamble') view.dispatch({ effects: setMode.of({ preambleOpen: !view.state.field(modeField).preambleOpen }) });
       else if (msg.name === 'follow') {
         // The cursor moved in a text editor showing the same file: keep that spot in view.

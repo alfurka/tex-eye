@@ -62,4 +62,11 @@ test('the directory to watch for commits', async () => {
   const dir = repo({ 'sub/a.tex': 'a\n' });
   assert.equal(await git.gitDir(path.join(dir, 'sub', 'a.tex')), path.join(dir, '.git'));
   assert.ok(fs.existsSync(path.join(dir, '.git', 'logs', 'HEAD')), 'which holds the log that every commit adds to');
+  assert.deepEqual(await git.gitDirs(path.join(dir, 'sub', 'a.tex')), [path.join(dir, '.git')]);
+  // in a worktree, gitDirs includes both the worktree metadata dir and the shared common .git dir
+  const wt = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tv-wt-'))), 'tree');
+  sh(dir, 'worktree', 'add', '-q', '-b', 'wt-branch', wt);
+  const dirs = await git.gitDirs(path.join(wt, 'sub', 'a.tex'));
+  assert.equal(dirs.length, 2, JSON.stringify(dirs));
+  assert.ok(dirs.includes(path.join(dir, '.git')), 'includes common .git dir: ' + JSON.stringify(dirs));
 });
