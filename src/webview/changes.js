@@ -268,7 +268,6 @@ class Removed extends WidgetType {
   toDOM() {
     const el = document.createElement('del');
     el.className = this.sep ? 'tv-del tv-del-sep' : 'tv-del';
-    el.title = 'Removed since the commit';
     if (this.chg >= 0) el.dataset.chg = String(this.chg);
     el.innerHTML = this.html;
     return el;
@@ -636,41 +635,6 @@ const popoverField = StateField.define({
 });
 
 const popoverEvents = EditorView.domEventHandlers({
-  mouseover(e, view) {
-    if (!view.state.field(diffField).base) return false;
-    const el = e.target instanceof Element ? e.target.closest('[data-chg]') : null;
-    if (!el || !view.dom.contains(el)) return false;
-    const gi = Number(el.dataset.chg);
-    const { groups } = view.state.field(changesDeco);
-    const g = groups[gi];
-    if (!g) return false;
-    clearHoverTimers();
-    const cur = view.state.field(popoverField);
-    if (cur && cur.groupIdx === gi) return false;
-    hoverShowTimer = setTimeout(() => {
-      hoverShowTimer = null;
-      const now = view.state.field(changesDeco).groups[gi];
-      if (!now) return;
-      view.dispatch({ effects: setPopover.of({ anchor: now.anchor, changes: now.changes, summary: now.summary, pinned: false, groupIdx: gi }) });
-    }, 140);
-    return false;
-  },
-  mouseout(e, view) {
-    const from = e.target instanceof Element ? e.target.closest('[data-chg]') : null;
-    if (!from) return false;
-    const to = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-    if (to && (to.closest('[data-chg]') === from || to.closest('.tv-chg-tip'))) return false;
-    if (hoverShowTimer) { clearTimeout(hoverShowTimer); hoverShowTimer = null; }
-    const cur = view.state.field(popoverField);
-    if (cur && !cur.pinned) {
-      if (hoverHideTimer) clearTimeout(hoverHideTimer);
-      hoverHideTimer = setTimeout(() => {
-        hoverHideTimer = null;
-        if (!tipHovered) view.dispatch({ effects: setPopover.of(null) });
-      }, 240);
-    }
-    return false;
-  },
   mousedown(e, view) {
     const inTip = e.target instanceof Element && e.target.closest('.tv-chg-tip');
     if (!inTip && view.state.field(popoverField)) view.dispatch({ effects: setPopover.of(null) });
@@ -686,29 +650,83 @@ const popoverEvents = EditorView.domEventHandlers({
   },
 });
 
-const barClickPlugin = ViewPlugin.fromClass(class {
+// Listen on scrollDOM rather than contentDOM domEventHandlers so widgets with ignoreEvent() === true
+// (<del class="tv-del">, <ins class="tv-ins-break">) and layer bars (.tv-chgbar) all trigger the Revert popover.
+const popoverDomPlugin = ViewPlugin.fromClass(class {
   constructor(view) {
     this.view = view;
-    this.onMouseDown = (e) => {
-      const bar = e.target instanceof Element ? e.target.closest('.tv-chgbar') : null;
-      if (!bar) return;
-      e.preventDefault();
-      e.stopPropagation();
+    this.onMouseOver = (e) => {
+      if (!this.view.state.field(diffField).base) return;
+      const el = e.target instanceof Element ? e.target.closest('[data-chg]') : null;
+      if (!el || !this.view.dom.contains(el)) return;
+      const gi = Number(el.dataset.chg);
+      const { groups } = this.view.state.field(changesDeco);
+      if (!groups[gi]) return;
       clearHoverTimers();
-      const from = Number(bar.dataset.from), to = Number(bar.dataset.to);
-      const hits = changesInRange(this.view.state, from, to);
-      if (!hits.length) return;
-      const summary = hits.length > 3
-        ? `${hits.length} changes in this block`
-        : hits.map(describeChange).filter(Boolean).join('\n');
-      this.view.dispatch({ effects: setPopover.of({ anchor: from, changes: hits, summary, pinned: true, groupIdx: -1 }) });
+      const cur = this.view.state.field(popoverField);
+      if (cur && cur.groupIdx === gi) return;
+      hoverShowTimer = setTimeout(() => {
+        hoverShowTimer = null;
+        const now = this.view.state.field(changesDeco).groups[gi];
+        if (!now) return;
+        this.view.dispatch({ effects: setPopover.of({ anchor: now.anchor, changes: now.changes, summary: now.summary, pinned: false, groupIdx: gi }) });
+      }, 140);
     };
+    this.onMouseOut = (e) => {
+      const from = e.target instanceof Element ? e.target.closest('[data-chg]') : null;
+      if (!from) return;
+      const to = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+      if (to && (to.closest('[data-chg]') === from || to.closest('.tv-chg-tip'))) return;
+      if (hoverShowTimer) { clearTimeout(hoverShowTimer); hoverShowTimer = null; }
+      const cur = this.view.state.field(popoverField);
+      if (cur && !cur.pinned) {
+        if (hoverHideTimer) clearTimeout(hoverHideTimer);
+        hoverHideTimer = setTimeout(() => {
+          hoverHideTimer = null;
+          if (!tipHovered) this.view.dispatch({ effects: setPopover.of(null) });
+        }, 240);
+      }
+    };
+    this.onMouseDown = (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target) return;
+      const bar = target.closest('.tv-chgbar');
+      if (bar) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearHoverTimers();
+        const from = Number(bar.dataset.from), to = Number(bar.dataset.to);
+        const hits = changesInRange(this.view.state, from, to);
+        if (!hits.length) return;
+        const summary = hits.length > 3
+          ? `${hits.length} changes in this block`
+          : hits.map(describeChange).filter(Boolean).join('\n');
+        this.view.dispatch({ effects: setPopover.of({ anchor: from, changes: hits, summary, pinned: true, groupIdx: -1 }) });
+        return;
+      }
+      const del = target.closest('del.tv-del[data-chg], ins.tv-ins-break[data-chg]');
+      if (del) {
+        const gi = Number(del.dataset.chg);
+        const g = this.view.state.field(changesDeco).groups[gi];
+        if (!g) return;
+        e.preventDefault();
+        e.stopPropagation();
+        clearHoverTimers();
+        this.view.dispatch({ effects: setPopover.of({ anchor: g.anchor, changes: g.changes, summary: g.summary, pinned: true, groupIdx: gi }) });
+      }
+    };
+    view.scrollDOM.addEventListener('mouseover', this.onMouseOver);
+    view.scrollDOM.addEventListener('mouseout', this.onMouseOut);
     view.scrollDOM.addEventListener('mousedown', this.onMouseDown);
   }
-  destroy() { this.view.scrollDOM.removeEventListener('mousedown', this.onMouseDown); }
+  destroy() {
+    this.view.scrollDOM.removeEventListener('mouseover', this.onMouseOver);
+    this.view.scrollDOM.removeEventListener('mouseout', this.onMouseOut);
+    this.view.scrollDOM.removeEventListener('mousedown', this.onMouseDown);
+  }
 });
 
-export const changes = [diffField, changesDeco, barLayer, popoverField, popoverEvents, barClickPlugin];
+export const changes = [diffField, changesDeco, barLayer, popoverField, popoverEvents, popoverDomPlugin];
 
 // ------------------------------------------------------------------ from one change to the next
 

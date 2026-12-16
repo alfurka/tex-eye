@@ -139,6 +139,23 @@ export default async function ({ page, goto, assert, sleep, shot, state }) {
   assert(docAfterHoverRevert.includes('significantly improves') && !docAfterHoverRevert.includes('is positively associated with') && docAfterHoverRevert.includes('Added paragraph one.'),
     'clicking Revert restores only that single change and leaves other changes intact');
 
+  // hover over a pure deletion (<del>) opens the Revert popover and restores the deleted sentence
+  const delPt = await page.evaluate(() => {
+    const el = [...document.querySelectorAll('del.tv-del')].find((e) => e.textContent.includes('A sentence that will go'));
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  assert(!!delPt, 'found struck-through deletion to hover');
+  await page.mouse.move(delPt.x, delPt.y);
+  await sleep(250);
+  assert(await page.evaluate(() => !!document.querySelector('.tv-chg-tip .tv-chg-revert')), 'hovering over a deletion opens the Revert popover');
+  const delRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.click(delRevPt.x, delRevPt.y);
+  await sleep(150);
+  assert(await page.evaluate(() => window.__tv.view.state.doc.toString().includes('A sentence that will go.')), 'clicking Revert on a deletion restores the deleted sentence');
+
   // clicking a margin diff bar beside a modified display equation opens the Revert popover and reverts it
   const eqBarPt = await page.evaluate(() => {
     const eq = document.querySelector('.tv-display');

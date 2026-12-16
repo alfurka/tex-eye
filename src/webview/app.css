@@ -257,6 +257,7 @@ span.tv-figure { display: inline-block; padding: 0; }
 ins.tv-ins { text-decoration: none; color: var(--tv-added); background: color-mix(in srgb, var(--tv-added) 11%, transparent); border-radius: 2px; }
 ins.tv-ins-break { padding: 0 2px; font-family: system-ui, sans-serif; font-size: 0.8em; user-select: none; }
 del.tv-del { color: var(--tv-removed); text-decoration: line-through; background: color-mix(in srgb, var(--tv-removed) 9%, transparent); border-radius: 2px; user-select: none; }
+del.tv-del[data-chg], ins.tv-ins-break[data-chg] { cursor: pointer; }
 del.tv-del * { color: inherit !important; }
 del.tv-del-sep { margin-right: 0.28em; }             /* words replaced: the space that follows them stands after the new ones */
 /* something drawn (a formula, a citation) with a change inside it */
