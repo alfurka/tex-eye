@@ -92,7 +92,7 @@ export default async function (t) {
   await page.evaluate(() => window.__tv.toggleSource());
   await t.sleep(250);
 
-  // a narrow pane: the numbers still fit beside the text
+  // a narrow pane: the numbers still fit beside the text, and prose wraps without horizontal page overflow even with a wide table
   const vp = page.viewport();
   await page.setViewport({ width: 460, height: 900, deviceScaleFactor: vp.deviceScaleFactor });
   await page.evaluate(() => { window.__tv.view.scrollDOM.scrollTop = 0; });
@@ -100,6 +100,16 @@ export default async function (t) {
   ns = await numbers();
   const narrowEdge = await page.$eval('.cm-content', (e) => e.getBoundingClientRect().left + parseFloat(getComputedStyle(e).paddingLeft));
   t.assert(ns.length > 5 && ns.every((m) => m.left >= 0 && m.right <= narrowEdge - 4), `in a narrow pane the numbers are neither cut off nor over the text (leftmost at ${Math.min(...ns.map((m) => m.left)).toFixed(1)}px)`);
+  await t.scrollTo('\\input{tables/teens.tex}', 'center');
+  await t.sleep(300);
+  const narrowOverflow = await page.evaluate(() => {
+    const sc = document.querySelector('.cm-scroller'), ct = document.querySelector('.cm-content');
+    return { cw: sc.clientWidth, sw: sc.scrollWidth, ctW: Math.round(ct.getBoundingClientRect().width) };
+  });
+  t.assert(narrowOverflow.sw <= narrowOverflow.cw + 1 && narrowOverflow.ctW <= narrowOverflow.cw + 1,
+    `in a narrow pane with a wide table, prose still wraps without overflowing horizontally (${JSON.stringify(narrowOverflow)})`);
+  await page.evaluate(() => { window.__tv.view.scrollDOM.scrollTop = 0; });
+  await t.sleep(250);
   await t.shot('lines-narrow');
   await page.setViewport(vp);
   await t.sleep(300);

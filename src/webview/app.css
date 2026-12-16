@@ -23,7 +23,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
   font-variant-numeric: lining-nums;
 }
 .cm-editor .cm-content {
-  max-width: var(--tv-width); margin: 0 auto; padding: 26px 30px 45vh; box-sizing: border-box;
+  max-width: var(--tv-width); width: 100%; min-width: 0; margin: 0 auto; padding: 26px 30px 45vh; box-sizing: border-box;
   caret-color: var(--vscode-editorCursor-foreground, var(--tv-fg));
 }
 .cm-editor .cm-line {
@@ -185,7 +185,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
 .tv-table tr.tv-rule-light td { border-top: 1px solid var(--tv-rule); }
 .tv-table tr.tv-rule-bottom-heavy td { border-bottom: 1.5px solid currentColor; }
 .tv-table tr.tv-rule-bottom-light td { border-bottom: 1px solid var(--tv-rule); }
-.tv-table-inline { display: inline-block; padding: 0; vertical-align: middle; }
+.tv-table-inline { display: inline-block; max-width: 100%; padding: 0; vertical-align: middle; }
 /* editable tables: a cell is a text field waiting to happen */
 .tv-tablewrap.tv-editable { position: relative; }
 .tv-tablewrap.tv-editable td[data-c] { cursor: text; }

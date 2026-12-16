@@ -59,7 +59,7 @@ export const HIDE = new Set([
   'flushbottom', 'raggedbottom', 'frenchspacing', 'selectfont', 'strut', 'null', 'hrulefill',
   'justifying', 'midsloppy', 'fussy', 'allowdisplaybreaks', 'leavevmode', 'smallbreak',
   'medbreak', 'bigbreak', 'vfil', 'hfil', 'onecolumn', 'twocolumn', 'maketitlepage', 'hrule',
-  'newblock',
+  'newblock', 'begingroup', 'endgroup',
 ]);
 // Layout commands with arguments: shown as source in the preamble, hidden in the body.
 export const HIDE_RAW = new Set([
