@@ -40,13 +40,24 @@ Word-level changes, dual line numbers, and per-change Revert in dark and light t
 
 Needs VS Code 1.90 or newer. Works alongside [LaTeX Workshop](https://github.com/James-Yu/LaTeX-Workshop), though neither requires the other.
 
-Install **TeX Eye** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye), or from the terminal:
+**From the VS Code Marketplace** (official VS Code):
 
 ```sh
 code --install-extension AliFurkanKalay.tex-eye
 ```
 
-- **Cursor, VSCodium, Windsurf, or manual install:** download `tex-eye.vsix` from the [latest release](https://github.com/alfurka/tex-eye/releases/latest) and run `cursor --install-extension tex-eye.vsix` (or `codium`), or use Extensions → `⋯` → **Install from VSIX…**.
+Or open the [Marketplace page](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye) / search **TeX Eye** in Extensions.
+
+**Directly from GitHub** (Code - OSS, Cursor, VSCodium, Windsurf, or manual updates):
+
+```sh
+curl -fLO https://github.com/alfurka/tex-eye/releases/latest/download/tex-eye.vsix
+code --install-extension tex-eye.vsix --force
+rm tex-eye.vsix
+```
+
+- Replace `code` with `cursor` or `codium` if needed (on Windows PowerShell, use `curl.exe` instead of `curl`).
+- **No terminal:** download `tex-eye.vsix` from the [latest release](https://github.com/alfurka/tex-eye/releases/latest), then open Extensions → `⋯` → **Install from VSIX…**.
 - **From source:** `npm install && npm run install-local`.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
