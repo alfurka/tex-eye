@@ -655,23 +655,38 @@ const popoverEvents = EditorView.domEventHandlers({
 const popoverDomPlugin = ViewPlugin.fromClass(class {
   constructor(view) {
     this.view = view;
-    this.onMouseOver = (e) => {
-      if (!this.view.state.field(diffField).base) return;
+    this.suppressHover = false;
+    this.lastX = null;
+    this.lastY = null;
+    this.scheduleHover = (e) => {
+      if (this.suppressHover || !this.view.state.field(diffField).base) return;
       const el = e.target instanceof Element ? e.target.closest('[data-chg]') : null;
       if (!el || !this.view.dom.contains(el)) return;
       const gi = Number(el.dataset.chg);
       const { groups } = this.view.state.field(changesDeco);
       if (!groups[gi]) return;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
       clearHoverTimers();
       const cur = this.view.state.field(popoverField);
       if (cur && cur.groupIdx === gi) return;
       hoverShowTimer = setTimeout(() => {
         hoverShowTimer = null;
+        if (this.suppressHover) return;
         const now = this.view.state.field(changesDeco).groups[gi];
         if (!now) return;
         this.view.dispatch({ effects: setPopover.of({ anchor: now.anchor, changes: now.changes, summary: now.summary, pinned: false, groupIdx: gi }) });
       }, 140);
     };
+    this.onMouseMove = (e) => {
+      if (e.clientX === this.lastX && e.clientY === this.lastY) return;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+      const wasSuppressed = this.suppressHover;
+      this.suppressHover = false;
+      if (wasSuppressed) this.scheduleHover(e);
+    };
+    this.onMouseOver = (e) => this.scheduleHover(e);
     this.onMouseOut = (e) => {
       const from = e.target instanceof Element ? e.target.closest('[data-chg]') : null;
       if (!from) return;
@@ -715,11 +730,21 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
         this.view.dispatch({ effects: setPopover.of({ anchor: g.anchor, changes: g.changes, summary: g.summary, pinned: true, groupIdx: gi }) });
       }
     };
+    view.scrollDOM.addEventListener('mousemove', this.onMouseMove);
     view.scrollDOM.addEventListener('mouseover', this.onMouseOver);
     view.scrollDOM.addEventListener('mouseout', this.onMouseOut);
     view.scrollDOM.addEventListener('mousedown', this.onMouseDown);
   }
+  update(u) {
+    if (u.docChanged) {
+      // Editing rebuilds <ins> nodes under a stationary pointer; wait for real pointer movement before re-opening on hover.
+      this.suppressHover = true;
+      clearHoverTimers();
+    }
+  }
   destroy() {
+    clearHoverTimers();
+    this.view.scrollDOM.removeEventListener('mousemove', this.onMouseMove);
     this.view.scrollDOM.removeEventListener('mouseover', this.onMouseOver);
     this.view.scrollDOM.removeEventListener('mouseout', this.onMouseOut);
     this.view.scrollDOM.removeEventListener('mousedown', this.onMouseDown);

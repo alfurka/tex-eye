@@ -2,7 +2,7 @@
   "name": "tex-eye",
   "displayName": "TeX Eye",
   "description": "Overleaf-style visual editor for LaTeX in VS Code: math, headings, references, tables, figures, and live git diffs with per-change revert.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "publisher": "alfurka",
   "private": true,
   "license": "MIT",

@@ -132,6 +132,23 @@ export default async function ({ page, goto, assert, sleep, shot, state }) {
   const tipVisible = await page.evaluate(() => !!document.querySelector('.tv-chg-tip .tv-chg-revert'));
   assert(tipVisible, 'hovering over a highlighted change opens the Revert popover');
   await shot('changes-revert');
+
+  // typing while the mouse rests over a change closes the popover and does not re-open it until the mouse moves
+  await page.evaluate(() => {
+    const v = window.__tv.view, at = v.state.doc.toString().indexOf('is positively associated with');
+    v.dispatch({ changes: { from: at + 'is positively associated with'.length, insert: '!' } });
+  });
+  await sleep(260);
+  assert(await page.evaluate(() => !document.querySelector('.tv-chg-tip')), 'typing while hovering does not immediately re-open the Revert popover');
+  await page.evaluate(() => {
+    const v = window.__tv.view, at = v.state.doc.toString().indexOf('is positively associated with!');
+    v.dispatch({ changes: { from: at + 'is positively associated with'.length, to: at + 'is positively associated with!'.length, insert: '' } });
+  });
+  await sleep(120);
+  await page.mouse.move(insPt.x + 2, insPt.y);
+  await sleep(250);
+  assert(await page.evaluate(() => !!document.querySelector('.tv-chg-tip .tv-chg-revert')), 'moving the mouse after typing opens the Revert popover again');
+
   const revPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   await page.mouse.click(revPt.x, revPt.y);
   await sleep(150);

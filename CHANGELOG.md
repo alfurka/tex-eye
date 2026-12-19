@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1
+
+- Fixed inline git diff highlighting jumping between repeated words or phrases while typing
+  downstream (for example, adding a note containing a phrase that also appears in the original
+  sentence). Unchanged gaps are now canonically anchored toward the edited side (or left when tied)
+  without crossing paragraph or blank-line breaks, for both word-level and line-level diffs.
+- Fixed the Revert popover immediately popping back up over the text while typing under a
+  stationary mouse cursor. Hover popovers now wait for pointer movement after an edit.
+
 ## 0.7.0
 
 Forked from [TeX Visual](https://github.com/hugosantanna/tex-visual) (0.6.2) into **TeX Eye**

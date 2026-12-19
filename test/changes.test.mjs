@@ -167,3 +167,85 @@ test('oldLineFor maps current lines back to committed line numbers accurately', 
   // wrapped paragraph shifts downstream old line numbers accurately
   assert.deepEqual(mapAll('First line\nsecond line.\nNext.\n', 'First line second line.\nNext.\n'), [1, 3, 4]);
 });
+
+test('repeated phrases stay anchored stably while typing instead of jumping', () => {
+  const before = 'classical measurement error under any social norm function, so only the gap between the true norm and the peer mean enters the moments. Under tail-sensitive social norms, however, larger peer groups contain more extreme outcomes, so this gap correlates with individual degree even without measurement error. To evaluate finite-sample sensitivity, I calibrate the baseline simulation design to published social-norm estimates.';
+  const prefix = 'classical measurement error under any social norm function. Under tail-sensitive social norms, however, larger peer groups contain more extreme outcomes, so the norm misspecification gap correlates with individual degree even when covariates do not have measurement error ';
+  const tail = '. To evaluate finite-sample sensitivity, I calibrate the baseline simulation design to published social-norm estimates.';
+  const noteSteps = [
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to Bramoullé et al. (2009). this might be another reason why ]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to Bramoullé et al. (2009). this might be another reason why w]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to Bramoullé et al. (2009). this might be another reason why we care about this. similarly, dfe cov gmm could be useful even if there is no measurement error]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to Bramoullé et al. (2009). this might be another reason why we care about this. similarly, dfe cov gmm could be useful even if there is no measurement error?]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to \\citet{bramoulle2009}. this might be another reason why ]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to \\citet{bramoulle2009}. this might be another reason why w]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to \\citet{bramoulle2009}. this might be another reason why we care about this. similarly, dfe cov gmm could be useful even if there is no measurement error]',
+    '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to \\citet{bramoulle2009}. this might be another reason why we care about this. similarly, dfe cov gmm could be useful even if there is no measurement error?]',
+  ];
+  for (const note of noteSteps) {
+    const after = prefix + note + tail;
+    const s = state(before, after);
+    const got = changeList(s).map((c) => [c.del, c.ins]);
+    assert.deepEqual(got, [
+      [', so only the gap between the true norm and the peer mean enters the moments', ''],
+      ['this', 'the norm misspecification'],
+      ['without', 'when covariates do not have'],
+      ['', ' ' + note],
+    ], 'failed for note: ' + note);
+    // verify byte-identity invariant on every gap of diffField.changes
+    const d = s.field(diffField);
+    let pa = 0, pb = 0;
+    for (const ch of d.changes) {
+      assert.equal(d.base.sliceString(pa, ch.fromA), s.doc.sliceString(pb, ch.fromB), 'gap must be byte-identical');
+      pa = ch.toA; pb = ch.toB;
+    }
+    assert.equal(d.base.sliceString(pa), s.doc.sliceString(pb), 'trailing gap must be byte-identical');
+  }
+
+  // Typing character-by-character inside the bracketed note keeps the exact same anchor throughout.
+  const typedNote = '[so these instruments are useful even if there is not measurement error right? there will be a stronger first stage compared to \\citet{bramoulle2009}. this might be another reason why we care about this. similarly, dfe cov gmm could be useful even if there is no measurement error?';
+  let live = state(before, prefix + '[]' + tail);
+  const baseAt = (prefix + '[').length;
+  for (let i = 1; i < typedNote.length; i++) {
+    live = live.update({ changes: { from: baseAt + i - 1, insert: typedNote[i] } }).state;
+    const got = changeList(live).map((c) => [c.del, c.ins]);
+    assert.equal(got.length, 4, `unexpected split at char ${i}: ${typedNote.slice(0, i + 1)}`);
+    assert.deepEqual(got[2], ['without', 'when covariates do not have']);
+    assert.equal(got[3][0], '');
+  }
+
+  // Pure insertion on the left + replacement on the right anchors the shared phrase toward the replaced word.
+  assert.deepEqual(
+    pairs('measurement error is bad.\n', '[note on measurement error] measurement error may be bad.\n'),
+    [['', '[note on measurement error] '], ['is', 'may be']],
+  );
+
+  // Pure insertions on both sides stay anchored left while typing downstream.
+  assert.deepEqual(
+    pairs('measurement error.\n', 'Note: measurement error [about measurement error].\n'),
+    [['', 'Note: '], ['', ' [about measurement error]']],
+  );
+  assert.deepEqual(
+    pairs('measurement error.\n', 'Note: measurement error [about measurement error?].\n'),
+    [['', 'Note: '], ['', ' [about measurement error?]']],
+  );
+
+  // Symmetric deletion case anchors stably on the earliest match.
+  assert.deepEqual(
+    pairs('foo measurement error bar measurement error baz.\n', 'FOO measurement error qux.\n'),
+    [['foo', 'FOO'], ['bar measurement error baz', 'qux']],
+  );
+
+  // Do not jump a repeated phrase across a paragraph break.
+  const paraBefore = 'even without measurement error.\n\nAnother line.\n';
+  const paraAfter = 'even when replaced with measurement error.\n\nSome text without measurement error?\n';
+  const paraChanges = changeList(state(paraBefore, paraAfter));
+  assert.ok(paraChanges.every((c) => !(c.del.includes('\n\n') && !c.ins.includes('\n\n'))), 'match must not cross paragraph break');
+
+  // Line-level duplicate stabilization: inserting a duplicate line keeps the first occurrence unchanged.
+  const linesBefore = 'head\nalpha\nbeta\ngamma\nmid\nfoo\nend\n';
+  const linesAfter = 'head\nnew1\nnew2\nmid\nnew3\nmid\nnew4\nnew5\nnew6\nnew7\nend\n';
+  const lineChanges = changeList(state(linesBefore, linesAfter));
+  assert.equal(lineChanges.filter((c) => c.del.includes('alpha')).length, 1);
+  assert.ok(!lineChanges[0].ins.includes('mid\nnew3'), 'line diff should anchor on the first duplicate line');
+});
