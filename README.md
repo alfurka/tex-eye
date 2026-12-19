@@ -1,4 +1,4 @@
-# TeX Eye
+# <img src="icon.png" alt="TeX Eye logo" width="40" align="absmiddle" /> TeX Eye
 
 [![CI](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml/badge.svg)](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml)
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/AliFurkanKalay.tex-eye?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
