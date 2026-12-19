@@ -112,8 +112,10 @@ const isEscaped = (text, pos) => { let p = pos - 1; while (p >= 0 && text.charCo
 function inLineComment(text, pos) {
   for (let p = text.lastIndexOf('\n', pos - 1) + 1; p < pos; p++) {
     const c = text.charCodeAt(p);
-    if (c === 92) p++;
-    else if (c === 37) return true;
+    if (c === 92) {
+      const v = text.charCodeAt(p + 1) === 118 ? skipVerb(text, p, pos) : -1;
+      p = v >= 0 ? v : p + 1;
+    } else if (c === 37) return true;
   }
   return false;
 }
@@ -617,10 +619,8 @@ export function scan(text, opts = {}) {
     const d = findDocBegin(text);
     meta = parsePreamble((opts.rootPreamble ? opts.rootPreamble + '\n' : '') + (d >= 0 ? text.slice(0, d) : text));
     if (d >= 0) {
-      const after = d + 16, nl = text.indexOf('\n', after), le = nl < 0 ? n : nl;
-      let p = after;
-      while (p < le && (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9 || text.charCodeAt(p) === 13)) p++;
-      bodyFrom = p < le && text.charCodeAt(p) !== 37 ? after : nl < 0 ? n : nl + 1;
+      const nl = text.indexOf('\n', d);
+      bodyFrom = nl < 0 ? n : nl + 1;
       titleSrc = findTitleSource(text, d);
     }
   }
@@ -767,15 +767,12 @@ export function scan(text, opts = {}) {
   }
 
   function findDollar(j, dbl) {
-    let depth = 0;
     for (; j < n; j++) {
       const ch = text.charCodeAt(j);
       if (ch === 92) { const c1 = text.charCodeAt(j + 1); if (c1 !== 10 && c1 !== 13) j++; continue; }
       if (ch === 10 && isBlankLineAfter(text, j, n)) return -1; // paragraph break
       if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return -1; j = nl - 1; continue; }
-      if (ch === 123) { depth++; continue; }
-      if (ch === 125) { if (depth > 0) depth--; continue; }
-      if (ch === 36 && depth === 0 && (!dbl || text.charCodeAt(j + 1) === 36)) return j;
+      if (ch === 36 && (!dbl || text.charCodeAt(j + 1) === 36)) return j;
     }
     return -1;
   }
@@ -1256,13 +1253,7 @@ export function splitRows(src) {
       else if (src.startsWith('\\end{', i)) { if (env > 0) env--; }
       else if (src[i + 1] === '\\' && depth === 0 && env === 0) {
         rows.push(src.slice(start, i));
-        let next = i + 2;
-        if (src.charCodeAt(next) === 42) next++;
-        const o = readOpt(src, next);
-        if (o) next = o.to;
-        start = next;
-        i = next - 1;
-        continue;
+        start = i + 2;
       }
       i++;
     }
@@ -1547,7 +1538,7 @@ function extractTag(s) {
   for (let m; (m = TAG_RE.exec(s));) {
     if (isEscaped(s, m.index)) continue;
     const open = m.index + m[0].length - 1, close = matchBrace(s, open);
-    if (close < 0) return null;
+    if (close < 0) return '';
     const raw = s.slice(open + 1, close);
     const cleaned = raw.replace(/\\[a-zA-Z]+\s*|[{}]/g, '').trim();
     return /[^$\s]/.test(cleaned) ? cleaned : raw.trim();
@@ -1592,7 +1583,7 @@ function prepareMath(text, t, nextEq, labels, pos) {
     const num = !starred && body === rawBody && customTag == null ? nextEq() : null;
     if (base === 'multline') body = `\\begin{gathered}${body}\\end{gathered}`;
     t.tex = body + (num ? `\\tag{${num}}` : '');
-    const tag = num != null ? num : customTag;
+    const tag = num != null ? num : (customTag || null);
     t.num = tag;
     for (const k of found) labels.set(k, { text: tag, kind: 'eq', name: 'Equation', pos });
     t.labels = found;
@@ -1612,10 +1603,11 @@ function prepareMath(text, t, nextEq, labels, pos) {
     const rawRow = stripLabels(rows[idx], rl);
     let r = stripNonumber(rawRow);
     const customTag = extractTag(r);
-    const num = !(rawRow.trim() === '' && idx === rows.length - 1) && !starred && r === rawRow && customTag == null ? nextEq() : null;
+    const trailingEmpty = idx === rows.length - 1 && rawRow.replace(/^\s*\*?(?:\s*\[[^\]]*\])?/, '').trim() === '';
+    const num = !trailingEmpty && !starred && r === rawRow && customTag == null ? nextEq() : null;
     if (base === 'eqnarray') r = stripEqnarrayAmp(r);
     out.push(r + (num ? `\\tag{${num}}` : ''));
-    if (num == null && customTag == null) waiting.push(...rl);
+    if (num == null && !customTag) waiting.push(...rl);
     else {
       const tag = num != null ? num : customTag;
       for (const k of [...waiting, ...rl]) labels.set(k, { text: tag, kind: 'eq', name: 'Equation', pos });

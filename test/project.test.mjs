@@ -146,14 +146,16 @@ test('BibTeX parser handles examples/refs.bib, @string/#, () entries, comments, 
   project.parseBib([
     '% @article{ghost1, author = {G}, year = {1900}}',
     '@comment{ @article{ghost2, author = {G}, year = {1901}} }',
+    '@comment( nested (parens) @article{ghost3, author = {G}, year = {1902}} )',
     '@preamble{"\\noop{}"}',
     '@string{p = {American }} @string{aer = p # "Economic Review"}',
     '@article{s24, abstract = {author = {Fake, X} and year = {1900}}, author = {Real, Alice}, title = {T}, journal = aer, year = {2024}}',
     'Stray prose: year = {1999}, journal = {Leak}',
     '@article(p22, author = "Kelly, Kelly and {Jean} {Dupont}", title = {Note (1)}, journal = "J. " # {Tests}, year = 2022)',
+    '@article{Smith(2020), author = {Smith, S.}, title = {Parens Key}, year = {2020}}',
     '@misc{c23, author = {{Acme, Inc.} Research}, title = {R}, year = {2023}}',
   ].join('\n'), out);
-  assert.deepEqual(Object.keys(out).sort(), ['c23', 'p22', 's24']);
+  assert.deepEqual(Object.keys(out).sort(), ['Smith(2020)', 'c23', 'p22', 's24']);
   assert.deepEqual([out.s24.a, out.s24.y], ['Real', '2024']);
   assert.ok(out.s24.r.includes('\\emph{American Economic Review}') && !out.s24.r.includes('Leak'));
   assert.equal(out.p22.a, 'Kelly and {Dupont}');
@@ -176,19 +178,22 @@ test('parseAux handles nested braces and preserves \\nobreakspace and \\ ', () =
 
 test('stripComments backslash parity, findRoot edge cases, and gatherInputs cycles/proto names', async () => {
   const dir = make({
-    'main.tex': '% !TEX root = main.tex\n\\documentclass{article}\n\\begin{document}\nLine \\\\% \\input{skip}\n100\\% \\input{constructor}\n\\input{a}\n\\input{main}\n\\input{sections/a.ltx}\n\\end{document}\n',
+    'main.tex': '% !TEX root = main.tex\n\\documentclass{article}\n\\begin{document}\nLine \\\\% \\input{skip}\n100\\% \\input{constructor}\n\\input{a}\n\\input{a.tex}\n\\input{c}\n\\input{main}\n\\input{sections/a.ltx}\n\\end{document}\n',
     'decoy.tex': '\\documentclass{article}\n\\begin{document}\n\\input{data}\n\\end{document}\n',
     'skip.tex': 'Skip\n',
     'constructor.tex': 'Proto!\n',
     'a.tex': 'A \\input{b}\n',
     'b.tex': 'B \\input{./a}\n',
+    'c.tex': 'C \\input{./b}\n',
     'sections/a.ltx': '% \\documentclass{article}\n% \\begin{document}\nChapter.\n',
     'sections/sub.tex': '% !TEX root = ../main.tex\n\\documentclass[../main.tex]{subfiles}\n\\begin{document}\nSub.\n\\end{document}\n',
     'sections/late.tex': '\\documentclass{article}\n\\begin{document}\n% !TEX root = ../main.tex\n\\end{document}\n',
     'sections/dir.tex': '% !TEX root = .\nText.\n',
   });
   const ext = await gather(dir);
-  assert.deepEqual(Object.keys(ext.inputs).sort(), ['a', 'b', 'constructor', 'sections/a.ltx']);
+  assert.deepEqual(Object.keys(ext.inputs).sort(), ['./b', 'a', 'a.tex', 'b', 'c', 'constructor', 'sections/a.ltx']);
+  assert.equal(ext.inputs['a.tex'], 'A \\input{b}\n');
+  assert.equal(ext.inputs['./b'], 'B \\input{./a}\n');
   assert.equal(ext.inputs.constructor, 'Proto!\n');
   const rootOf = (f) => project.findRoot(path.join(dir, f), fs.readFileSync(path.join(dir, f), 'utf8'));
   assert.equal(await rootOf('main.tex'), null);
@@ -225,4 +230,9 @@ test('gatherExternal ignores commented \\begin{document}, consults overlay, brea
   fs.writeFileSync(path.join(dir, 'refs.bib'), '@article{k1, author = {Updated, U.}, title = {Updated Entry}, year = {2026}}\n');
   const ext3 = await gather(dir, 'sections/ch1.tex');
   assert.deepEqual([ext3.aux['sec:one'], ext3.bib.k1.a, ext3.bib.k1.y], ['99', 'Updated', '2026']);
+
+  // Same-size immediate rewrite (racy mtime) must not return stale cached values
+  fs.writeFileSync(path.join(dir, 'main.aux'), '\\newlabel{sec:one}{{88}{1}}\n');
+  const ext4 = await gather(dir, 'sections/ch1.tex');
+  assert.equal(ext4.aux['sec:one'], '88');
 });

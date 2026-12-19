@@ -195,8 +195,13 @@ test('macroHtml, wrapParts, texToHtml, titleHtml, referencesHtml edge cases', ()
       repo: '\\url{https://example.com/a_b}',
       eq: 'Eq.~\\ref{eq_1}',
       cit: '\\cite{doe_2024}',
+      tcit: '\\textcite{smith_2020}',
       pval: 'The \\ensuremath{p}-value',
       pure: '\\ensuremath{\\mathbb{R}^n}',
+      rplus: '\\ensuremath{\\mathbb{R}}_+',
+      sum: '\\ensuremath{\\alpha} + \\ensuremath{\\beta}',
+      plus1: '\\ensuremath{x} + 1',
+      braced: '{\\ensuremath{\\mathbb{R}}}',
       stat: '11,672',
     },
   });
@@ -205,9 +210,11 @@ test('macroHtml, wrapParts, texToHtml, titleHtml, referencesHtml edge cases', ()
   assert.equal(macroHtml('eq', { meta, refText: () => '1' }), 'Eq. 1');
   assert.equal(macroHtml('eq', { meta, refText: () => '2' }), 'Eq. 2');       // dynamic macro not cached across ctx
   assert.equal(macroHtml('cit', { meta, citeText: () => '[1]' }), '[1]');
+  assert.equal(macroHtml('tcit', { meta, citeText: () => 'Smith (2020)' }), 'Smith (2020)');
+  assert.equal(macroHtml('tcit', { meta, citeText: () => 'Smith (2021)' }), 'Smith (2021)');
   const pval = macroHtml('pval', { meta });
   assert.ok(!pval.includes('katex') && pval.includes('The') && pval.includes('value'));
-  assert.ok(macroHtml('pure', { meta }).includes('katex'));
+  for (const k of ['pure', 'rplus', 'sum', 'plus1', 'braced']) assert.ok(macroHtml(k, { meta }).includes('katex'), k);
   assert.equal(macroHtml('stat', { meta }), '11,672');
   assert.equal(macroHtml('stat', { meta }), '11,672');
 

@@ -206,7 +206,6 @@ class TexEyeProvider {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(docDir, '**/*.{aux,bib,tex,sty,cls,txt,pdf,png,jpg,jpeg,svg,gif,webp,bmp}'));
       const onFile = (uri) => {
-        if (uri.fsPath === document.uri.fsPath) return;
         const rel = path.relative(docDir.fsPath, uri.fsPath).split(path.sep).join('/');
         // a .txt counts when the preamble pulls it in: macros written out by a statistics script
         if (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(uri.fsPath) || st.inputFileSet.has(uri.fsPath)) this.scheduleRefresh(st, 400);
@@ -368,12 +367,9 @@ class TexEyeProvider {
 
   onDocSaved(document) {
     const file = document.uri.scheme === 'file' ? document.uri.fsPath : null;
-    const isTex = file && /\.(tex|ltx|bib|sty|cls)$/i.test(file);
     for (const st of this.panels) {
-      if (st.document === document || (file && (st.inputFileSet.has(file) || st.preambleFileSet.has(file)
-        || (isTex && st.document.uri.scheme === 'file'
-          && (isInsideDir(file, st.rootDir) || isInsideDir(file, path.dirname(st.document.uri.fsPath))
-            || isInsideDir(st.document.uri.fsPath, path.dirname(file))))))) {
+      if (st.document === document || /\.(tex|ltx|bib|sty|cls)$/i.test(document.fileName)
+        || (file && (st.inputFileSet.has(file) || st.preambleFileSet.has(file)))) {
         this.scheduleRefresh(st, 300);
       }
     }
@@ -406,7 +402,7 @@ class TexEyeProvider {
       this.quietSave = true;                 // this save is followed by the build asked for, not by one of its own
       let saved = false;
       try { saved = await st.document.save(); } finally { this.quietSave = false; }
-      if (!saved) return;
+      if (!saved && st.document.isDirty) return;
     }
     await this.build(st, false);
   }
@@ -622,7 +618,8 @@ class TexEyeProvider {
       for (const name of [rel, rel + '.tex']) cands.push(path.resolve(base, name));
     }
     for (const p of new Set(cands)) {
-      if (!roots.some((r) => isInsideDir(p, r))) continue;
+      const known = st.inputFileSet.has(p) || st.preambleFileSet.has(p);
+      if (!known && !roots.some((r) => isInsideDir(p, r)) && (path.isAbsolute(rel) || !/\.tex$/i.test(p))) continue;
       try { if (!(await fs.promises.stat(p)).isFile()) continue; } catch { continue; }
       const uri = vscode.Uri.file(p);
       if (/\.tex$/i.test(p)) await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);

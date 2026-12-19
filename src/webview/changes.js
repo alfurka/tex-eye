@@ -558,7 +558,7 @@ const barLayer = layer({
 function changesInRange(state, from, to) {
   const list = changeList(state);
   return list.filter((c) => (c.to > c.from
-    ? (to > from ? c.from < to && c.to > from : c.from <= from && c.to >= from)
+    ? (c.from <= to && c.to > from)
     : (c.from >= from && c.from <= to)));
 }
 

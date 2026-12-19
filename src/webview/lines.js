@@ -41,7 +41,7 @@ function markers(view) {
   const content = view.contentDOM.getBoundingClientRect();
   const x = round(content.left + parseFloat(getComputedStyle(view.contentDOM).paddingLeft) * view.scaleX - left0);
   const fs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tv-size')) || 16;
-  const digits = Math.max(2, String(Math.max(doc.lines, hasDiff ? diff.base.lines : 0)).length);
+  const digits = Math.max(2, String(doc.lines).length);
   const oldX = hasDiff ? round(x - (14 + digits * fs * 0.42 + 8) * view.scaleX) : 0;
   const active = state.field(focusField) ? doc.lineAt(state.selection.main.head).number : 0;
   const rowHeight = view.defaultLineHeight * view.scaleY;

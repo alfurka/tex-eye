@@ -39,7 +39,7 @@ const remote = Annotation.define();
 let confirmedDoc = null;
 let confirmedVersion = 0;
 let inflight = null, inflightSeq = 0, seq = 0;
-let unsent = null, unsentSince = 0, timer = null;
+let unsent = null, unsentSince = 0, timer = null, rejectCount = 0;
 const IDLE_MS = 250, MAX_WAIT_MS = 1500;
 
 function schedule() {
@@ -59,6 +59,7 @@ function flush() {
 }
 
 function onLocalChange(changes) {
+  rejectCount = 0;
   if (!unsent) unsentSince = Date.now();
   unsent = unsent ? unsent.compose(changes) : changes;
   schedule();
@@ -66,6 +67,7 @@ function onLocalChange(changes) {
 
 function onAck(msg) {
   if (!inflight || msg.seq !== inflightSeq) return;
+  rejectCount = 0;
   confirmedDoc = inflight.apply(confirmedDoc);
   confirmedVersion = msg.version;
   inflight = null;
@@ -110,7 +112,14 @@ function applyRemote(version, text) {
   const Lp = unsent.map(R, true);
   if (!Rp.empty) view.dispatch({ changes: Rp, annotations: remote.of(true) });
   unsent = Lp.empty ? null : Lp;
-  if (unsent && (!R.empty || advanced)) flush();
+  if (!R.empty || advanced) {
+    rejectCount = 0;
+    if (unsent) flush();
+  } else if (unsent && rejectCount < 3) {
+    rejectCount++;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, 500 * rejectCount);
+  }
 }
 
 function onReject(msg) {
@@ -268,9 +277,9 @@ function create(msg) {
         if (u.docChanged) {
           for (const tr of u.transactions) if (tr.docChanged && !tr.annotation(remote)) onLocalChange(tr.changes);
         }
-        if ((u.selectionSet || u.docChanged) && u.view.hasFocus && u.transactions.some((tr) => !tr.annotation(remote))) {
+        if ((u.selectionSet || u.docChanged) && u.transactions.some((tr) => !tr.annotation(remote))) {
           if (cursorTimer) clearTimeout(cursorTimer);
-          cursorTimer = setTimeout(() => { if (view && view.hasFocus) post({ type: 'cursor', offset: view.state.selection.main.head }); }, 150);
+          cursorTimer = setTimeout(() => { if (view) post({ type: 'cursor', offset: view.state.selection.main.head }); }, 150);
         }
       }),
       EditorView.domEventHandlers({

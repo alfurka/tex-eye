@@ -185,8 +185,13 @@ test('done cache enforces bounded LRU (max 64) with refresh on hit', () => withM
   const after64 = probes;
   new FigureWidget('lru-0.png', '', '/doc', [], 0, true).toDOM(view);
   assert.equal(probes, after64, 'lru-0 kept after hit refresh');
-  new FigureWidget('lru-1.png', '', '/doc', [], 0, true).toDOM(view);
-  assert.equal(probes, after64 + 1, 'lru-1 evicted');
+  const evictedBefore = new FigureWidget('lru-1.png', '', '/doc', [], 0, true);
+  // Even after eviction from done, invalidateAssets still matches (case-insensitively) and bumps version
+  assert.equal(invalidateAssets(['LRU-1.PNG']), true);
+  const evictedAfter = new FigureWidget('lru-1.png', '', '/doc', [], 1, true);
+  assert.equal(evictedAfter.eq(evictedBefore), false);
+  evictedAfter.toDOM(view);
+  assert.equal(probes, after64 + 1, 'lru-1 re-probes with bumped version');
   await tick();
 }));
 

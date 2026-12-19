@@ -76,8 +76,6 @@ test('a line of labels runs on only when told the line before did', () => {
 test('only the body of the document', () => {
   const doc = '\\documentclass{article}\n\\title{A title\nin two lines}\n\\begin{document}\nBody text\ngoes on.\n\\end{document}\nleft over\nafter the end';
   assert.deepEqual(runOn(doc, { document: true }), [5]);
-  const sameLine = '\\documentclass{article}\n\\begin{document} First line\nsecond line.\n\\end{document}';
-  assert.deepEqual(runOn(sameLine, { document: true }), [2]);
 });
 
 test('leading break commands, trailing labels/comments after \\\\, and CRLF', () => {

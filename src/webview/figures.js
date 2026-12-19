@@ -7,9 +7,11 @@ const pending = new Map();
 const done = new Map();
 const failed = new Map();
 const versions = new Map();
+const knownCands = new Map();
 const RASTER = /\.(png|jpe?g|gif|svg|webp|bmp)$/i;
 const TEXTWIDTH_PT = 468;
 const MAX_DONE = 64;
+const MAX_KNOWN = 512;
 
 let pdfP = null;
 function pdfModule() {
@@ -104,26 +106,32 @@ export class FigureWidget extends WidgetType {
       if (info.w > 0 && info.h > 0) img.style.aspectRatio = `${info.w} / ${info.h}`;
       el.replaceChildren(img);
     };
+    const touchKnown = (cands) => {
+      const low = knownCands.get(k) || cands.map((c) => c.toLowerCase());
+      if (knownCands.size >= MAX_KNOWN && !knownCands.has(k)) knownCands.delete(knownCands.keys().next().value);
+      knownCands.delete(k); knownCands.set(k, low);
+    };
     const info = done.get(k);
-    if (info) { done.delete(k); done.set(k, info); show(info); return el; }
+    if (info) { done.delete(k); done.set(k, info); if (knownCands.has(k)) touchKnown(); show(info); return el; }
     const fail = failed.get(k);
-    if (fail) { el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(fail.msg)}</span>`; return el; }
+    if (fail) { el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(fail)}</span>`; return el; }
     el.innerHTML = `<span class="tv-figure-ph">${esc(this.path)}</span>`;
     let entry = pending.get(k);
     if (!entry) {
       const ver = versions.get(k) || 0, cands = candidates(this.path, this.dirs);
-      entry = { ver, cands, p: null };
+      touchKnown(cands);
+      entry = { ver, p: null };
       pending.set(k, entry);
       entry.p = load(this.base, cands, ver).then((res) => {
         if (pending.get(k) === entry && (versions.get(k) || 0) === ver) {
           if (done.size >= MAX_DONE && !done.has(k)) done.delete(done.keys().next().value);
-          done.delete(k); done.set(k, Object.assign(res, { cands })); failed.delete(k);
+          done.delete(k); done.set(k, res); failed.delete(k);
         }
         return res;
       }, (err) => {
         if (pending.get(k) === entry && (versions.get(k) || 0) === ver) {
           if (failed.size >= 128 && !failed.has(k)) failed.delete(failed.keys().next().value);
-          failed.set(k, { msg: err && err.message || String(err), cands });
+          failed.set(k, err && err.message || String(err));
         }
         throw err;
       }).finally(() => { if (pending.get(k) === entry) pending.delete(k); });
@@ -144,12 +152,10 @@ export class FigureWidget extends WidgetType {
 
 /** Files changed on disk (paths relative to the document). Returns true if any figure must reload. */
 export function invalidateAssets(paths) {
-  const changed = new Set((paths || []).map(normPath).filter(Boolean));
+  const changed = new Set((paths || []).map((p) => normPath(p).toLowerCase()).filter(Boolean));
   if (!changed.size) return false;
   const keys = new Set();
-  for (const map of [done, pending, failed]) {
-    for (const [k, v] of map) if (v.cands.some((c) => changed.has(c))) keys.add(k);
-  }
+  for (const [k, cands] of knownCands) if (cands.some((c) => changed.has(c))) keys.add(k);
   for (const k of keys) { done.delete(k); pending.delete(k); failed.delete(k); versions.set(k, (versions.get(k) || 0) + 1); }
   return keys.size > 0;
 }

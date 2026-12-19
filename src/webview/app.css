@@ -37,10 +37,10 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
 .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--tv-sel); }
 
 /* ---------- source line numbers, in the margin (lines.js puts each beside the row its line begins on) */
-.tv-numbered .cm-content { padding-left: calc(2.625 * var(--tv-size)); }
-.tv-numbered.tv-wide-numbered .cm-content { padding-left: calc(3.25 * var(--tv-size)); }
-.tv-numbered.tv-diff-numbered .cm-content { padding-left: calc(4.75 * var(--tv-size)); }
-.tv-numbered.tv-diff-numbered.tv-wide-numbered .cm-content { padding-left: calc(6 * var(--tv-size)); }
+.tv-numbered .cm-content { padding-left: max(42px, calc(2.625 * var(--tv-size))); }
+.tv-numbered.tv-wide-numbered .cm-content { padding-left: max(52px, calc(3.25 * var(--tv-size))); }
+.tv-numbered.tv-diff-numbered .cm-content { padding-left: max(76px, calc(4.75 * var(--tv-size))); }
+.tv-numbered.tv-diff-numbered.tv-wide-numbered .cm-content { padding-left: max(96px, calc(6 * var(--tv-size))); }
 .tv-linenos { pointer-events: none; }
 .tv-lineno, .tv-lineno-old {
   transform: translate(-100%, -50%); white-space: nowrap; user-select: none;
@@ -97,7 +97,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--tv-rule)); border-radius: 5px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14); font-size: 16px; max-width: 80vw; overflow-x: auto;
 }
-.cm-editor .cm-tooltip.tv-math-tip { z-index: 510; }
+.cm-editor .cm-tooltip.tv-math-tip { z-index: 410; }
 .cm-editor .cm-tooltip.cm-tooltip-autocomplete {
   background: var(--vscode-editorSuggestWidget-background, var(--tv-bg));
   color: var(--vscode-editorSuggestWidget-foreground, var(--tv-fg));
@@ -272,7 +272,7 @@ del.tv-del-sep { margin-right: 0.28em; }             /* words replaced: the spac
 .tv-chgbar-mod { background-color: var(--tv-changed); }
 /* per-change Revert popover */
 .cm-editor .cm-tooltip.tv-chg-tip {
-  z-index: 520; padding: 4px 6px;
+  z-index: 420; padding: 4px 6px;
   background: var(--vscode-editorHoverWidget-background, var(--tv-bg));
   color: var(--vscode-editorHoverWidget-foreground, var(--tv-fg));
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--tv-rule)); border-radius: 5px;

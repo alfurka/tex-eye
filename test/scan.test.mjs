@@ -200,7 +200,9 @@ test('backslash parity in comments, \\begin{document}, bodyFrom, and env ends', 
     '\\\\% \\begin{document}',
     '\\% % \\begin{document}',
     '\\\\begin{document}',
-    '\\% \\begin{document} Hello $x$',
+    '\\% \\begin{document}',
+    'Hello $x$',
+    '\\begin{tabular}{l} \\verb|%| \\end{tabular}',
     '\\begin{equation}',
     '  % \\end{equation}',
     '  \\\\end{equation}',
@@ -221,16 +223,21 @@ test('backslash parity in comments, \\begin{document}, bodyFrom, and env ends', 
   assert.equal(maths.length, 2);
   assert.equal(doc.slice(maths[0].body.from, maths[0].body.to), 'x');
   assert.match(doc.slice(maths[1].body.from, maths[1].body.to), /a = b/);
+  const tabs = s.tokens.filter((t) => t.type === 'tabular');
+  assert.equal(tabs.length, 1);
+  assert.match(doc.slice(tabs[0].from, tabs[0].to), /\\verb\|%\|.*\\end\{tabular\}$/);
   const verbs = s.tokens.filter((t) => t.type === 'verb');
   assert.equal(verbs.length, 2);
   assert.match(doc.slice(verbs[0].from, verbs[0].to), /\\draw/);
   assert.ok(!doc.slice(verbs[1].from, verbs[1].to).includes('after'), 'raw verbatim closes even after %');
 });
 
-test('math scanning: nested braces in $...$, CRLF and \\\\\\n blank lines', () => {
-  const s1 = scan('$a \\text{$b$} c$', { fragment: true });
-  assert.equal(s1.tokens.filter((t) => t.type === 'math').length, 1);
-  assert.equal(s1.tokens[0].to, 16);
+test('math scanning: unclosed { mid-edit stays local, CRLF and \\\\\\n blank lines', () => {
+  const s1 = scan('See $x^{2$ and $y = 1$ and $z = 2$.', { fragment: true });
+  assert.deepEqual(
+    s1.tokens.filter((t) => t.type === 'math').map((t) => 'See $x^{2$ and $y = 1$ and $z = 2$.'.slice(t.body.from, t.body.to)),
+    ['x^{2', 'y = 1', 'z = 2'],
+  );
 
   for (const frag of ['$x\\\n\nNext $y$', '$x\r\n  \r\nNext $y$', '\\[ x\\\n\nNext $y$', '\\[ x\r\n\r\nNext $y$']) {
     const s = scan(frag, { fragment: true });
@@ -248,9 +255,10 @@ test('math \\tag (single & multi-row), parity, trailing \\\\[6pt], and eqnarray 
     '\\begin{multline*} e \\\\ f \\tag{\\text{M}} \\label{e3} \\end{multline*}',
     '\\begin{equation} g = h \\\\nonumber \\label{e4} \\end{equation}',
     '\\begin{align}',
-    '  x &= 1 \\tag{\\text{T}} \\label{e5} \\\\',
+    '  x &= 1 \\tag{\\text{T}} \\label{e5} \\\\[12pt]',
     '  y &= 2 \\\\[6pt]',
     '\\end{align}',
+    '\\begin{equation} u = v \\tag{A \\end{equation}',
     '\\begin{eqnarray}',
     '  \\text{A \\& B} & = & \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix} \\label{e6}',
     '\\end{eqnarray}',
@@ -263,6 +271,7 @@ test('math \\tag (single & multi-row), parity, trailing \\\\[6pt], and eqnarray 
   });
   const align = s.tokens.find((t) => t.type === 'math' && t.env === 'align');
   assert.deepEqual([...align.tex.matchAll(/\\tag\{(\d+)\}/g)].map((m) => m[1]), ['2']);
+  assert.ok(align.tex.includes('\\\\[12pt]'), 'explicit vertical row spacing is preserved');
   const eqna = s.tokens.find((t) => t.type === 'math' && t.env === 'eqnarray');
   assert.match(eqna.tex, /A \\& B/);
   assert.match(eqna.tex, /1 & 2/);

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
-import { diffField, setDiffBase, changeList, changedLines, removedHtml, oldLineFor } from '../src/webview/changes.js';
+import { diffField, setDiffBase, changeList, changedLines, removedHtml, oldLineFor, revertChange } from '../src/webview/changes.js';
 
 /** The changes from `before` (committed) to `after` (in the editor), as [removed, added] pairs. */
 function state(before, after) {
@@ -296,4 +296,26 @@ test('oldLineFor shared cursor matches single-call results, and windowed updateD
   }
   assert.equal(bd.base.sliceString(pa), bs.doc.sliceString(pb));
   assert.deepEqual(changeList(bs).map((c) => [c.del, c.ins]), [['peer', 'group'], ['discusses', 'examines']]);
+});
+
+test('revertChange handles paragraph splits and EOF appends on line boundaries without pulling preceding lines', () => {
+  const runRevert = (before, after, pos) => {
+    let st = state(before, after).update({ selection: { anchor: pos } }).state;
+    const view = { get state() { return st; }, dispatch(tr) { st = st.update(tr).state; }, focus() {} };
+    return { ok: revertChange(view), text: st.doc.toString() };
+  };
+  // Paragraph split starting at line 1's end (pos 6): cursor on line 1 reverts it cleanly
+  const split = runRevert('Hello. World.', 'Hello.\n\nWorld.', 3);
+  assert.equal(split.ok, true);
+  assert.equal(split.text, 'Hello. World.');
+
+  // EOF append starting at line 1's end: cursor on line 1 reverts it cleanly
+  const eof = runRevert('Hello.', 'Hello.\nAdded', 2);
+  assert.equal(eof.ok, true);
+  assert.equal(eof.text, 'Hello.');
+
+  // Unchanged line 2 after an added line 1: cursor on line 2 must NOT revert line 1
+  const nextLine = runRevert('Second.', 'First.\nSecond.', 10);
+  assert.equal(nextLine.ok, false);
+  assert.equal(nextLine.text, 'First.\nSecond.');
 });

@@ -95,30 +95,18 @@ function makeLabelSig(num) {
 
 function parse(state, prev, prevExt) {
   const ext = state.field(externalField);
-  const reuseScan = !!(prev && prevExt && ext.rootPreamble === prevExt.rootPreamble);
-  const reuseNum = reuseScan && sameRecord(ext.inputs, prevExt.inputs);
-  let text = null;
-  let sc, flow, pre;
-  if (reuseScan) {
-    sc = prev.sc; flow = prev.flow; pre = prev.pre;
-  } else {
-    text = state.doc.toString();
-    sc = scan(text, { rootPreamble: ext.rootPreamble });
-    setMacros(sc.meta.defs, sc.meta);
-    // the line breaks that are a space to TeX; an environment the view does not know keeps its lines
-    flow = softBreaks(text, sc, (e) => envKind(e.name, e.begin) === 'other');
-    pre = precompute(sc);
+  if (prev && prevExt && ext.rootPreamble === prevExt.rootPreamble && sameRecord(ext.inputs, prevExt.inputs)) {
+    return { sc: prev.sc, num: prev.num, ctx: makeCtx(prev.sc, prev.num, ext), flow: prev.flow, pre: prev.pre, labelSig: prev.labelSig };
   }
-  let num, labelSig;
-  if (reuseNum) {
-    num = prev.num; labelSig = prev.labelSig;
-  } else {
-    if (text === null) text = state.doc.toString();
-    num = number(text, sc, ext.inputs || {});
-    labelSig = makeLabelSig(num);
-  }
-  const ctx = makeCtx(sc, num, ext);
-  return { sc, num, ctx, flow, pre, labelSig };
+  const text = state.doc.toString();
+  const sc = scan(text, { rootPreamble: ext.rootPreamble });
+  setMacros(sc.meta.defs, sc.meta);
+  // the line breaks that are a space to TeX; an environment the view does not know keeps its lines
+  const flow = softBreaks(text, sc, (e) => envKind(e.name, e.begin) === 'other');
+  const pre = precompute(sc);
+  const num = number(text, sc, ext.inputs || {});
+  const labelSig = makeLabelSig(num);
+  return { sc, num, ctx: makeCtx(sc, num, ext), flow, pre, labelSig };
 }
 
 export const parseField = StateField.define({
@@ -585,7 +573,7 @@ const THM_JOIN = Decoration.replace({ widget: new HtmlWidget(' ', 'tv-sym') });
 // line for body text, which would otherwise reset the height map and jump the scroll position.
 const STYLED_LINE = Decoration.mark({ tagName: 'span' });
 const OWN_LINE = /(^| )tv-(src-line|pre|comment-line|h)[ |]/;   // line classes (in a lineKey) that never run into their neighbours
-const SUB_GAP = /^(?:\s|%[^\n]*|\\hfill\b|\\\\(?:\*?\s*(?:\[[^\]]*\])?)?)*$/;
+const SUB_GAP = /^(?:\s|~|%[^\n]*|\\(?:hfil|hfill|quad|qquad|smallskip|medskip|bigskip|par|newline|centering)\b|\\(?:hspace|vspace)\*?\s*\{[^{}]*\}|\\\\(?:\*?\s*(?:\[[^\]]*\])?)?)*$/;
 const markCache = Object.create(null);
 const markDeco = (cls) => markCache[cls] || (markCache[cls] = Decoration.mark({ class: cls }));
 const colorCache = Object.create(null);
@@ -611,7 +599,7 @@ function touchSel(sel, from, to) {
   for (let i = 0; i < sel.length; i++) {
     const r = sel[i];
     if (r.empty) { if (r.head >= from && r.head <= to) return true; }
-    else if (r.from < to && r.to > from) return true;
+    else if ((r.anchor > from && r.anchor < to) || (r.head > from && r.head < to)) return true;
   }
   return false;
 }

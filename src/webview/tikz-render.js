@@ -124,7 +124,7 @@ export function stop() {
   fonts.clear();
 }
 
-function race(current, ms, msg, fn) {
+function race(current, ms, msg, fn, isTransient = true) {
   if (current.abort.signal.aborted) return Promise.reject(transient('TikZ preview disabled'));
   if (current.workerError) return Promise.reject(current.workerError);
   let timer, cancel;
@@ -132,7 +132,7 @@ function race(current, ms, msg, fn) {
     cancel = () => reject(transient('TikZ preview disabled'));
     current.abort.signal.addEventListener('abort', cancel, { once: true });
     current.onError = reject;
-    timer = setTimeout(() => reject(transient(msg)), ms);
+    timer = setTimeout(() => reject(isTransient ? transient(msg) : Error(msg)), ms);
   });
   return Promise.race([Promise.resolve().then(fn), guard]).finally(() => {
     clearTimeout(timer);
@@ -151,7 +151,7 @@ async function renderOne(source, setup, root, active) {
         .catch(error => { throw current.texError ? Error(current.texError) : error; });
       if (current.texError) throw Error(current.texError);
       return out;
-    });
+    }, false);
     return await race(current, 12000, 'TikZ timed out', () => imageData(svg, root, current.abort.signal, active));
   } catch (error) {
     release(current);

@@ -141,7 +141,7 @@ export function colorAttrs(t) {
 
 const NO_PARTS = ['', ''];
 const VOID_TAG = new Set(['br', 'hr', 'img', 'input', 'wbr']);
-const REF_CITE = /\\(?:ref|eqref|cref|Cref|autoref|pageref|nameref|vref|subref|cite[a-z]*|Citet|Citep|Textcite|Parencite|nocite|citenum|thanks)\b/;
+const REF_CITE = /\\(?:ref|eqref|cref|Cref|autoref|pageref|nameref|vref|subref|cite[a-z]*|Citet|Citep|(?:[tT]ext|[pP]aren|[fF]oot|[aA]uto|no)cite|citenum|thanks)\b/;
 const partsOf = new WeakMap();  // meta or ctx -> { gen, map }
 const macroOf = new WeakMap();  // meta -> { gen, map }
 
@@ -292,10 +292,22 @@ function isPureMath(body) {
   const s = body.trim();
   if (!s || NON_MATH_CMD.test(s) || REF_CITE.test(s) || /(?:^|[^\\])(?:\\\\)*\$/.test(s)) return false;
   if (/\\ensuremath\b/.test(s)) {
-    const m = /^\\ensuremath\b\s*/.exec(s);
-    if (!m) return false;
-    const r = m[0].length;
-    return s[r] === '{' ? matchBrace(s, r) === s.length - 1 : /^\\[a-zA-Z]+$/.test(s.slice(r));
+    let rem = '', i = 0;
+    for (let m; (m = /\\ensuremath\b\s*/.exec(s.slice(i)));) {
+      rem += s.slice(i, i + m.index);
+      const r = i + m.index + m[0].length;
+      if (r >= s.length) return false;
+      if (s[r] === '{') {
+        const e = matchBrace(s, r);
+        if (e < 0) return false;
+        i = e + 1;
+      } else if (s[r] === '\\') {
+        const cmd = /^\\[a-zA-Z]+/.exec(s.slice(r));
+        i = r + (cmd ? cmd[0].length : 1);
+      } else i = r + 1;
+    }
+    rem += s.slice(i);
+    return !/[a-zA-Z]{2,}/.test(rem.replace(/\\(?!text|emph)[a-zA-Z]+/g, ''));
   }
   return MATHY_CMD.test(s) || /(?:^|[^\\])(?:\\\\)*[_^]/.test(s);
 }
