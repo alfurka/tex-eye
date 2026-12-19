@@ -1,6 +1,8 @@
 # TeX Eye
 
 [![CI](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml/badge.svg)](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml)
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/AliFurkanKalay.tex-eye?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
+[![Installs](https://img.shields.io/visual-studio-marketplace/i/AliFurkanKalay.tex-eye)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
 
 A visual LaTeX editor for VS Code. You edit the real `.tex` file directly, while everything outside the cursor renders in place: math, headings, theorems, tables, figures, TikZ diagrams, citations, and git changes.
 
@@ -14,15 +16,21 @@ A visual LaTeX editor for VS Code. You edit the real `.tex` file directly, while
 - **Git changes and Revert.** Compares your working text against `HEAD` (or any ref in `texEye.changesBase`) word by word as you type, with dual line numbers in the margin and a hover/click **Revert** button for individual changes.
 - **Plain `.tex` underneath.** Built on CodeMirror 6 over VS Code's own text document, so undo, external edits, formatting, and build-on-save via LaTeX Workshop work as usual.
 
+### Live equation editing
+
 Click an equation to edit its source with a live preview:
 
 ![Editing a display equation: source with live preview](docs/editing.png)
+
+### TikZ and `pgfplots`
 
 TikZ diagrams and `pgfplots` curves render in place:
 
 ![Rendered TikZ causal DAG and pgfplots response curves](docs/tikz.webp)
 
-Live git diffs with dual line numbers and per-change Revert in dark and light themes:
+### Live git diffs and Revert
+
+Word-level changes, dual line numbers, and per-change Revert in dark and light themes:
 
 | Dark | Light |
 |---|---|
@@ -93,7 +101,7 @@ npm run install-local   # build, package, and install into VS Code
 - `npm test` runs the unit tests, headless Chrome renders of the example papers, and edit/diff fuzz tests (needs Chrome/Chromium/Edge and `git`).
 - `npm run test:e2e` runs the macOS VS Code sync tests.
 - `node test/shot.mjs paper.tex out/` renders a `.tex` file to screenshots.
-- Pushing a version tag (`npm version patch && git push --follow-tags`) builds and publishes `tex-eye.vsix` via GitHub Actions.
+- Pushing a version tag (`npm version patch && git push --follow-tags`) builds `tex-eye.vsix`, creates a GitHub Release, and publishes to the VS Code Marketplace via GitHub Actions.
 
 ## Credits & License
 
