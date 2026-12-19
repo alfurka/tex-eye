@@ -1,0 +1,125 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,xcolor}
+\usepackage[authoryear,round]{natbib}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\definecolor{inkblue}{RGB}{22,78,132}
+\definecolor{accentteal}{RGB}{15,118,110}
+\definecolor{warmred}{RGB}{185,28,28}
+
+\tikzset{
+  obs/.style={draw=inkblue, fill=inkblue!7, rounded corners=4pt, minimum width=2.0cm, minimum height=0.8cm, font=\small, align=center},
+  lat/.style={draw=warmred!80, dashed, fill=warmred!5, rounded corners=4pt, minimum width=2.0cm, minimum height=0.8cm, font=\small, align=center},
+  edge/.style={->, >=stealth, thick, draw=inkblue},
+  conf/.style={->, >=stealth, thick, dashed, draw=warmred!80}
+}
+
+\newtheorem{proposition}{Proposition}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\nObs}{14,820}
+
+\title{Dynamic Spillovers in Local Labor Markets}
+\author{Alex Rivera\thanks{Department of Economics. Correspondence: \texttt{arivera@example.edu}.} \and Jordan Lee\thanks{School of Public Policy.}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We examine how regional wage floors reshape hiring and firm entry across connected labor markets. Using administrative payroll records covering \nObs{} establishments, we separate direct earnings gains from equilibrium reallocation and illustrate the identification strategy graphically.
+\end{abstract}
+
+\section{Identification and Framework}
+
+Early studies by \citet{card1994} established that moderate wage floors need not reduce headcount employment in competitive fringe markets. Subsequent quasi-experimental work \citep{dube2010} emphasized border-discontinuity designs to absorb spatial shocks, while \citet{neumark2008} argued that longer horizons may uncover slower capital substitution.
+
+In our baseline specification, the reduced-form pass-through elasticity is $\beta = 0.42$, which remains stable after dropping border counties. Assuming additive separability across sectors, establishment earnings evolve according to
+\begin{align}
+  \log w_{it} &= \alpha_i + \lambda_t + \beta D_{it} + \gamma^\top X_{it} + \varepsilon_{it}, \label{eq:wage} \\
+  \E[\varepsilon_{it} \mid Z_{it}, X_{it}] &= 0. \label{eq:moment}
+\end{align}
+
+\begin{proposition}[Two-Stage Identification]\label{prop:iv}
+Suppose the instrument $Z_{it}$ satisfies relevance $\pi \neq 0$ and the exclusion restriction \eqref{eq:moment} for the wage equation \eqref{eq:wage}. Then the Wald estimand identifies the causal pass-through parameter,
+\begin{equation}
+  \beta_{\mathrm{IV}} = \frac{\operatorname{Cov}(\log w_{it}, Z_{it})}{\operatorname{Cov}(D_{it}, Z_{it})} = \beta. \label{eq:wald}
+\end{equation}
+\end{proposition}
+
+\section{Causal Graph and Equilibrium Response}
+
+Figure~\ref{fig:dag} summarizes the causal structure behind Proposition~\ref{prop:iv}, linking statutory policy shifts $Z_i$, treatment intensity $D_i$, and establishment wages $Y_i$ in the presence of unobserved productivity $U_i$.
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}
+    \node[lat] (u) {Unobserved\\$U_i$};
+    \node[obs, below left=1.0cm and 1.2cm of u] (d) {Treatment\\$D_i$};
+    \node[obs, left=1.2cm of d] (z) {Policy Shift\\$Z_i$};
+    \node[obs, below right=1.0cm and 1.2cm of u] (y) {Outcome\\$Y_i$};
+
+    \draw[edge] (z) -- node[above, font=\footnotesize] {$\pi$} (d);
+    \draw[edge] (d) -- node[below, font=\footnotesize] {$\beta$} (y);
+    \draw[conf] (u) -- (d);
+    \draw[conf] (u) -- (y);
+  \end{tikzpicture}
+  \caption{Instrumental-variables causal graph for local policy exposure.}\label{fig:dag}
+\end{figure}
+
+To visualize the nonlinear wage response across establishment sizes, Figure~\ref{fig:response} compares predicted wage gains before and after accounting for market-level spillovers.
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=8.6cm, height=4.8cm,
+      xlabel={Baseline Wage Percentile ($q$)},
+      ylabel={Predicted Wage Gain (\%)},
+      xmin=0, xmax=1, ymin=0, ymax=20,
+      grid=major,
+      grid style={dashed, gray!35},
+      legend pos=north east,
+      legend style={font=\footnotesize, draw=gray!50}
+    ]
+      \addplot[thick, inkblue, smooth] coordinates {
+        (0.05,15.3) (0.20,9.5) (0.40,5.0) (0.60,2.6) (0.80,1.4) (0.95,0.9)
+      };
+      \addlegendentry{Direct Effect}
+      \addplot[thick, accentteal, dashed, smooth] coordinates {
+        (0.05,11.4) (0.20,8.7) (0.40,6.2) (0.60,4.6) (0.80,3.6) (0.95,3.0)
+      };
+      \addlegendentry{With Spillovers}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Predicted earnings response along the baseline wage distribution.}\label{fig:response}
+\end{figure}
+
+\section{Main Estimates}
+
+Table~\ref{tab:estimates} reports the baseline OLS and IV estimates of \eqref{eq:wald} across specifications. All standard errors are clustered at the commuting-zone level.
+
+\begin{table}[ht]
+  \centering
+  \caption{Effects of Regional Wage Floors on Earnings and Employment}\label{tab:estimates}
+  \medskip
+  \begin{tabular}{lccc}
+    \toprule
+    & \multicolumn{2}{c}{Log Earnings} & Employment \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-4}
+    Specification & OLS & IV & IV \\
+    \midrule
+    Treatment ($\beta$) & 0.341 & 0.420 & $-0.012$ \\
+    & (0.048) & (0.061) & (0.019) \\
+    Observations & \nObs{} & \nObs{} & \nObs{} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\bibliographystyle{plainnat}
+\bibliography{examples/refs}
+
+\end{document}
