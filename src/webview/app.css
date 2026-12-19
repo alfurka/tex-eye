@@ -246,6 +246,12 @@ span.tv-figure { display: inline-block; padding: 0; }
 .tv-tikz-marker { display: inline-block; width: 0; height: 1em; }
 .tv-tikz { max-width: 100%; height: auto; background: white; cursor: text; vertical-align: middle; }
 .tv-tikz-block { text-align: center; padding: 0.4em 0; }
+.tv-tikz-note {
+  width: fit-content; margin: 4px 0 2px 6px; padding: 1px 8px;
+  font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; line-height: 1.45; color: var(--tv-dim);
+  border: 1px dashed var(--tv-rule); border-radius: 4px; user-select: none;
+}
+span.tv-tikz-note { display: inline-block; margin: 0 6px 0 0; vertical-align: baseline; }
 
 /* ---------- changes since a commit (changes.js): added text colored, removed text struck through where it stood */
 :root {

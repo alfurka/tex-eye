@@ -568,6 +568,9 @@ export const HIDE_INLINE = Decoration.replace({});
 const HIDE_BLOCK = Decoration.replace({ block: true });
 const JOIN = Decoration.replace({ widget: new JoinWidget() });
 const THM_JOIN = Decoration.replace({ widget: new HtmlWidget(' ', 'tv-sym') });
+const TIKZ_NOTE = "TeX Eye couldn't render this TikZ — showing source";
+const TIKZ_NOTE_BLOCK = Decoration.widget({ widget: new HtmlWidget(TIKZ_NOTE, 'tv-tikz-note', 'div', 24), block: true, side: -1 });
+const TIKZ_NOTE_INLINE = Decoration.widget({ widget: new HtmlWidget(TIKZ_NOTE, 'tv-tikz-note'), side: -1 });
 // CodeMirror measures its default line height by picking the first short plain-text .cm-line in
 // the viewport. Wrapping text on styled lines keeps it from mistaking a heading, note or abstract
 // line for body text, which would otherwise reset the height map and jump the scroll position.
@@ -846,8 +849,10 @@ function build(state) {
             widget(from, to, picture, !!o);
             break;
           }
-          // watched at both ends: a tall picture scrolled to from below, or jumped into, shows its last lines first
-          if (!picture.failed) {
+          if (picture.failed) {
+            rep(from, from, o ? TIKZ_NOTE_BLOCK : TIKZ_NOTE_INLINE);
+          } else {
+            // watched at both ends: a tall picture scrolled to from below, or jumped into, shows its last lines first
             rep(t.from, t.from, Decoration.widget({ widget: picture, side: -1 }));
             rep(t.to, t.to, Decoration.widget({ widget: picture, side: 1 }));
           }

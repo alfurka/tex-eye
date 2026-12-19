@@ -35,6 +35,7 @@ async function start(current, root) {
     try { current.worker = new Worker(current.url); }
     catch (error) { revoke(current); throw error; }
     current.worker.addEventListener('error', (event) => {
+      event?.preventDefault?.();
       const err = transient('TikZ worker error' + (event?.message ? ': ' + event.message : ''));
       current.workerError = err;
       if (current.onError) current.onError(err);
@@ -42,7 +43,7 @@ async function start(current, root) {
     });
     current.worker.addEventListener('message', async ({ data, ports }) => {
       if (typeof data === 'string' && data.startsWith('!')) current.texError ||= data;
-      if (!ports[0] || typeof data?.tikzAsset !== 'string') return;
+      if (!ports?.[0] || typeof data?.tikzAsset !== 'string') return;
       const file = data.tikzAsset.slice(root.length + 1);
       try {
         if (!data.tikzAsset.startsWith(root + '/') || !/^(?:core[.]dump[.]gz|tex[.]wasm[.]gz|tex_files\/[a-zA-Z0-9_.+-]+[.]gz)$/.test(file)) throw Error();
@@ -51,20 +52,19 @@ async function start(current, root) {
           const asset = await fetch(data.tikzAsset, { signal: current.abort.signal });
           if (!asset.ok) throw Error();
           bytes = await asset.arrayBuffer();
-          if (file.startsWith('tex_files/')) assets.set(file, bytes);
+          if (file.startsWith('tex_files/') && !current.abort.signal.aborted) assets.set(file, bytes);
         }
         const copy = file.startsWith('tex_files/') ? bytes.slice(0) : bytes;
         ports[0].postMessage(copy, [copy]);
-      } catch { ports[0].postMessage(null); }
-      finally { ports[0].close(); }
+      } catch { try { ports[0].postMessage(null); } catch {} }
+      finally { try { ports[0].close(); } catch {} }
     });
     const api = await spawn(current.worker, { timeout: 20000 }).finally(() => revoke(current));
     await api.load(root);
     return api;
   } catch (error) {
     revoke(current);
-    if (error && typeof error === 'object') error.transient = true;
-    throw error;
+    throw error && typeof error === 'object' ? Object.assign(error, { transient: true }) : transient(String(error));
   }
 }
 
@@ -89,8 +89,9 @@ async function fontData(root, name, signal, active) {
 }
 
 async function imageData(svgText, root, signal, active) {
+  if (typeof svgText !== 'string') throw Error('Invalid TikZ image');
   const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
-  if (svg.localName !== 'svg') throw Error('Invalid TikZ image');
+  if (!svg || svg.localName !== 'svg' || svg.querySelector('parsererror')) throw Error('Invalid TikZ image');
   // An SVG loaded as <img> has no ambient page fonts. Embed only the faces this picture uses.
   const names = new Set(Array.from(svg.querySelectorAll('[font-family]'), el => el.getAttribute('font-family')));
   const rules = await Promise.all([...names].filter(name => /^[a-z0-9]+$/i.test(name)).map(async name =>

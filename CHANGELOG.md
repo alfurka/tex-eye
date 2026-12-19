@@ -33,8 +33,9 @@
   expansion & BOM magic comments and `lib/git.js` locale-independent diagnostics / missing-dir /
   `validRef` handling; fixed `FigureWidget` in-flight invalidation races, case-insensitive &
   post-eviction asset invalidation, per-figure keys, `pdf.js` canvas caps & cleanup, enabled
-  `texEye.tikzPreview` by default, cached TikZ `tex_files` across renders, and fixed TikZ
-  cold-start timeout / worker cleanup / transient error retry / reload `externalPending` reset.
+  `texEye.tikzPreview` by default with quiet fallback to editable source and a subtle notice when
+  a picture cannot be rendered, cached TikZ `tex_files` across renders, and fixed TikZ cold-start
+  timeout / worker cleanup / transient error retry / reload `externalPending` reset.
 
 ## 0.7.1
 

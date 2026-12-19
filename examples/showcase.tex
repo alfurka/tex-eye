@@ -35,13 +35,15 @@ We examine how regional wage floors reshape hiring and firm entry across connect
 
 \section{Identification and Framework}
 
-Early studies by \citet{card1994} established that moderate wage floors need not reduce headcount employment in competitive fringe markets. Subsequent quasi-experimental work \citep{dube2010} emphasized border-discontinuity designs to absorb spatial shocks, while \citet{neumark2008} argued that longer horizons may uncover slower capital substitution.
+Early studies by \citet{card1994} established that binding regional wage floors need not reduce headcount employment. Subsequent quasi-experimental work \citep{dube2010} emphasized border-discontinuity designs to absorb spatial shocks, while \citet{neumark2008} argued that longer horizons may uncover slower capital substitution, consistent with recent bunching evidence \citep{cengiz2019}.
 
-In our baseline specification, the reduced-form pass-through elasticity is $\beta = 0.42$, which remains stable after dropping border counties. Assuming additive separability across sectors, establishment earnings evolve according to
+In our baseline specification, the reduced-form pass-through elasticity is $\beta = 0.48$, which remains stable after dropping border counties. Assuming additive separability across sectors, establishment earnings evolve according to
 \begin{align}
-  \log w_{it} &= \alpha_i + \lambda_t + \beta D_{it} + \gamma^\top X_{it} + \varepsilon_{it}, \label{eq:wage} \\
+  \log w_{it} &= \alpha_i + \lambda_t + \beta D_{it} + \gamma^\top X_{it} + \delta_s t + \varepsilon_{it}, \label{eq:wage} \\
   \E[\varepsilon_{it} \mid Z_{it}, X_{it}] &= 0. \label{eq:moment}
 \end{align}
+
+All estimates exclude border-straddling commuting zones to prevent direct policy contamination across adjacent labor markets.
 
 \begin{proposition}[Two-Stage Identification]\label{prop:iv}
 Suppose the instrument $Z_{it}$ satisfies relevance $\pi \neq 0$ and the exclusion restriction \eqref{eq:moment} for the wage equation \eqref{eq:wage}. Then the Wald estimand identifies the causal pass-through parameter,
@@ -112,7 +114,7 @@ Table~\ref{tab:estimates} reports the baseline OLS and IV estimates of \eqref{eq
     \cmidrule(lr){2-3} \cmidrule(lr){4-4}
     Specification & OLS & IV & IV \\
     \midrule
-    Treatment ($\beta$) & 0.341 & 0.420 & $-0.012$ \\
+    Treatment ($\beta$) & 0.341 & 0.480 & $-0.012$ \\
     & (0.048) & (0.061) & (0.019) \\
     Observations & \nObs{} & \nObs{} & \nObs{} \\
     \bottomrule
@@ -120,6 +122,6 @@ Table~\ref{tab:estimates} reports the baseline OLS and IV estimates of \eqref{eq
 \end{table}
 
 \bibliographystyle{plainnat}
-\bibliography{examples/refs}
+\bibliography{refs}
 
 \end{document}

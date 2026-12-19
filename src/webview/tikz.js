@@ -14,7 +14,7 @@ export function disableTikz() {
   cache.clear();
   pending.clear();
   tikzError = null;
-  runtime?.then(module => module.stop(), () => {});
+  runtime?.then(module => module.stop()).catch(() => {});
 }
 
 export class TikzWidget extends WidgetType {
@@ -50,6 +50,11 @@ export class TikzWidget extends WidgetType {
         view.focus();
       });
       image.onload = () => view.requestMeasure();
+      image.onerror = () => {
+        if (cache.get(this.key) !== this.image) return;
+        cache.set(this.key, null);
+        if (dom.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
+      };
       return dom;
     }
     const marker = document.createElement('span');
@@ -70,30 +75,34 @@ export class TikzWidget extends WidgetType {
   async render(view, marker) {
     if (cache.has(this.key)) { if (marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) }); return; }
     const active = generation;
+    const retried = !!this.retried;
     let task = pending.get(this.key);
-    if (!task) {
-      const boot = window.__TV__;
-      runtime ||= import(boot.tikzModule).catch(error => { runtime = null; if (error && typeof error === 'object') error.transient = true; throw error; });
-      task = runtime.then(module => active === generation ? module.render(this.source, this.setup, boot.tikzRoot) : null);
-      pending.set(this.key, task);
-    }
     let result = null, error = null;
-    try { result = await task; }
-    catch (e) { error = e; }
+    try {
+      if (!task) {
+        const boot = globalThis.window?.__TV__;
+        if (!boot?.tikzModule || !boot?.tikzRoot) throw Error('TikZ preview unavailable');
+        runtime ||= import(boot.tikzModule).catch(e => { runtime = null; if (e && typeof e === 'object') e.transient = true; throw e; });
+        task = runtime.then(module => active === generation ? module.render(this.source, this.setup, boot.tikzRoot) : null);
+        pending.set(this.key, task);
+      }
+      result = await task;
+    } catch (e) { error = e || Error('TikZ render failed'); }
     if (generation !== active) return;
     const transient = !!(error && (error.transient || error.name === 'AbortError'));
+    const retry = transient && !retried;
     if (pending.get(this.key) === task) {            // the first of the picture's two markers to hear of it
       pending.delete(this.key);
       if (error) { tikzError = String(error); console.debug('TikZ preview:', tikzError); }
       else if (result) tikzError = null;
-      if (!transient && (result || error)) {
+      if (!retry && (result || error)) {
         if (cache.size >= 32 && !cache.has(this.key)) cache.delete(cache.keys().next().value);
         cache.delete(this.key);
         cache.set(this.key, result);
       }
     }
-    if (!transient && marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
-    else if (transient && !this.retried && marker.isConnected) {
+    if (!retry && marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
+    else if (retry && !this.retried && marker.isConnected) {
       this.retried = true;
       setTimeout(() => { if (generation === active && marker.isConnected) this.render(view, marker); }, 1000);
     }
