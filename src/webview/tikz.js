@@ -57,8 +57,8 @@ export class TikzWidget extends WidgetType {
     // Draw a picture as it comes near the screen, not only once it is on it: the source is then replaced before it is
     // read, and the page does not jump under the reader. The scroller is named as the root because a margin around the
     // implicit one is ignored inside a webview's frame.
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
       this.render(view, marker);
     }, { root: view.scrollDOM, rootMargin: '60% 0px' });
@@ -68,6 +68,7 @@ export class TikzWidget extends WidgetType {
   }
 
   async render(view, marker) {
+    if (cache.has(this.key)) { if (marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) }); return; }
     const active = generation;
     let task = pending.get(this.key);
     if (!task) {
@@ -92,6 +93,10 @@ export class TikzWidget extends WidgetType {
       }
     }
     if (!transient && marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
+    else if (transient && !this.retried && marker.isConnected) {
+      this.retried = true;
+      setTimeout(() => { if (generation === active && marker.isConnected) this.render(view, marker); }, 1000);
+    }
   }
 
   destroy(dom) { dom.observer?.disconnect(); }

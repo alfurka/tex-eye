@@ -32,8 +32,9 @@
   and added racy-safe `mtime`/`ctime`/`size`/`ino` caching; fixed `lib/build.js` `%OUTDIR%/../aux`
   expansion & BOM magic comments and `lib/git.js` locale-independent diagnostics / missing-dir /
   `validRef` handling; fixed `FigureWidget` in-flight invalidation races, case-insensitive &
-  post-eviction asset invalidation, per-figure keys, `pdf.js` canvas caps & cleanup, and TikZ
-  cold-start timeout / worker cleanup / transient error caching.
+  post-eviction asset invalidation, per-figure keys, `pdf.js` canvas caps & cleanup, enabled
+  `texEye.tikzPreview` by default, cached TikZ `tex_files` across renders, and fixed TikZ
+  cold-start timeout / worker cleanup / transient error retry / reload `externalPending` reset.
 
 ## 0.7.1
 

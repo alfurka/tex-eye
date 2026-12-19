@@ -4,6 +4,7 @@ import { spawn } from 'threads';
 let session;
 let queue = Promise.resolve();
 const fonts = new Map();
+const assets = new Map();
 let generation = 0;
 
 const transient = (msg) => Object.assign(Error(msg), { transient: true });
@@ -45,14 +46,19 @@ async function start(current, root) {
       const file = data.tikzAsset.slice(root.length + 1);
       try {
         if (!data.tikzAsset.startsWith(root + '/') || !/^(?:core[.]dump[.]gz|tex[.]wasm[.]gz|tex_files\/[a-zA-Z0-9_.+-]+[.]gz)$/.test(file)) throw Error();
-        const asset = await fetch(data.tikzAsset, { signal: current.abort.signal });
-        if (!asset.ok) throw Error();
-        const bytes = await asset.arrayBuffer();
-        ports[0].postMessage(bytes, [bytes]);
+        let bytes = assets.get(file);
+        if (!bytes) {
+          const asset = await fetch(data.tikzAsset, { signal: current.abort.signal });
+          if (!asset.ok) throw Error();
+          bytes = await asset.arrayBuffer();
+          if (file.startsWith('tex_files/')) assets.set(file, bytes);
+        }
+        const copy = file.startsWith('tex_files/') ? bytes.slice(0) : bytes;
+        ports[0].postMessage(copy, [copy]);
       } catch { ports[0].postMessage(null); }
       finally { ports[0].close(); }
     });
-    const api = await spawn(current.worker).finally(() => revoke(current));
+    const api = await spawn(current.worker, { timeout: 20000 }).finally(() => revoke(current));
     await api.load(root);
     return api;
   } catch (error) {
@@ -122,11 +128,12 @@ export function stop() {
   generation++;
   release(session);
   fonts.clear();
+  assets.clear();
 }
 
 function race(current, ms, msg, fn, isTransient = true) {
-  if (current.abort.signal.aborted) return Promise.reject(transient('TikZ preview disabled'));
   if (current.workerError) return Promise.reject(current.workerError);
+  if (current.abort.signal.aborted) return Promise.reject(transient('TikZ preview disabled'));
   let timer, cancel;
   const guard = new Promise((_, reject) => {
     cancel = () => reject(transient('TikZ preview disabled'));

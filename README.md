@@ -198,7 +198,7 @@ tokenizes the file on each change (a couple of milliseconds for a typical paper)
 | `texEye.maxWidth` | `46` | width of the text column, in rem |
 | `texEye.lineNumbers` | `true` | line numbers of the source in the left margin |
 | `texEye.followCursor` | `true` | keep the visual editor and a text editor on the same file scrolled together |
-| `texEye.tikzPreview` | `false` | draw TikZ pictures in place, with the bundled engine (experimental) |
+| `texEye.tikzPreview` | `true` | draw TikZ pictures in place, with the bundled engine |
 | `texEye.showChanges` | `false` | mark what changed since the last commit; the diff button in the title bar toggles it |
 | `texEye.changesBase` | `HEAD` | the commit to compare with: `HEAD~3`, a branch, a tag, a hash |
 | `texEye.buildOnSave` | `true` | compile with the LaTeX Workshop recipe when a file is saved from the visual editor |
@@ -212,8 +212,8 @@ Colors follow your VS Code theme, light or dark.
 - Math is limited to what [KaTeX supports](https://katex.org/docs/supported.html). A formula it
   cannot parse is shown in red with the error as a tooltip. Macros with optional arguments are
   rendered with their default value.
-- TikZ pictures stay as source unless you turn on `texEye.tikzPreview` (experimental). Then a
-  `tikzpicture` is drawn by a TeX engine that ships with the extension
+- TikZ pictures are drawn in place by a TeX engine that ships with the extension (set
+  `texEye.tikzPreview` to `false` to leave them as source)
   ([TikZJax](https://github.com/drgrice1/tikzjax)): nothing leaves your machine and no TeX
   installation is used. Click a picture to edit its source; it is drawn again when the cursor
   leaves it. A picture gets the preamble's `\usetikzlibrary`, `\tikzset`, colors and macros

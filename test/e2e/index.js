@@ -182,17 +182,13 @@ async function run() {
       + '\\begin{figure}\n  \\centering\n  \\begin{tikzpicture}\n    \\node[draw=houseblue] (a) {Price~up: \\$5};\n    \\node[draw, right=1cm of a] (b) {End};\n    \\draw[->] (a) -- (b);\n  \\end{tikzpicture}\n  \\caption{Route}\n\\end{figure}\n\nAfter it.\n\\end{document}\n');
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(tikz), 'texEye.editor');
     let ts = null;
-    for (let i = 0; i < 20; i++) { await sleep(400); ts = await dbg({ op: 'state' }); if (ts && ts.text.includes('Price~up') && ts.captions.length) break; }
-    await sleep(1500);
-    ts = await dbg({ op: 'state' });
-    check('TikZ: nothing is drawn while the setting is off', ts && ts.tikzPreview === false && ts.tikzPictures === 0, ts && { on: ts.tikzPreview, pictures: ts.tikzPictures });
-    await vscode.workspace.getConfiguration('texEye').update('tikzPreview', true, vscode.ConfigurationTarget.Global);
     for (let i = 0; i < 60; i++) { await sleep(500); ts = await dbg({ op: 'state' }); if (ts && (ts.tikzPictures > 0 || ts.tikzError)) break; }
-    check('TikZ: a picture is drawn in the webview, with a library and a color from a local package', ts && ts.tikzPictures === 1 && !ts.tikzError,
+    check('TikZ: a picture is drawn in the webview by default, with a library and a color from a local package', ts && ts.tikzPreview === true && ts.tikzPictures === 1 && !ts.tikzError,
       ts && { on: ts.tikzPreview, pictures: ts.tikzPictures, error: ts.tikzError, errors: ts.errors });
-    await vscode.workspace.getConfiguration('texEye').update('tikzPreview', undefined, vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration('texEye').update('tikzPreview', false, vscode.ConfigurationTarget.Global);
     for (let i = 0; i < 10 && ts && ts.tikzPictures > 0; i++) { await sleep(300); ts = await dbg({ op: 'state' }); }
-    check('TikZ: turning the setting off shows the source again', ts && ts.tikzPictures === 0, ts && ts.tikzPictures);
+    check('TikZ: turning the setting off shows the source again', ts && ts.tikzPreview === false && ts.tikzPictures === 0, ts && { on: ts.tikzPreview, pictures: ts.tikzPictures });
+    await vscode.workspace.getConfiguration('texEye').update('tikzPreview', undefined, vscode.ConfigurationTarget.Global);
 
     // a table kept in its own file is drawn in place, numbered, and redrawn when the file changes;
     // \\bibliography lists the cited entries

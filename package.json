@@ -269,8 +269,8 @@
         },
         "texEye.tikzPreview": {
           "type": "boolean",
-          "default": false,
-          "markdownDescription": "Draw `tikzpicture` environments in place (experimental). The picture is made by a TeX engine that ships with the extension: nothing leaves your machine and no TeX installation is used. It has TikZ and its libraries, `pgfplots`, `tikz-cd`, `amsmath` and `amssymb`; a picture that needs anything else, or that has an error, stays as source."
+          "default": true,
+          "markdownDescription": "Draw `tikzpicture` environments in place. The picture is made by a TeX engine that ships with the extension: nothing leaves your machine and no TeX installation is used. It has TikZ and its libraries, `pgfplots`, `tikz-cd`, `amsmath` and `amssymb`; a picture that needs anything else, or that has an error, stays as source."
         },
         "texEye.showChanges": {
           "type": "boolean",

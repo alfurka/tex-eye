@@ -167,7 +167,7 @@ class TexEyeProvider {
   config() {
     const c = vscode.workspace.getConfiguration('texEye');
     return {
-      tikzPreview: c.get('tikzPreview', false),
+      tikzPreview: c.get('tikzPreview', true),
       fontSize: c.get('fontSize', 16),
       fontFamily: c.get('fontFamily', ''),
       maxWidth: c.get('maxWidth', 46),
@@ -265,8 +265,9 @@ class TexEyeProvider {
           baseUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(document.uri, '..')).toString(),
           aux: {}, bib: {}, rootPreamble: '', inputs: {},
         });
+        st.externalSig = null;               // a reloaded page starts without external data or git base
         this.scheduleRefresh(st, 0);
-        st.base = undefined;                 // a reloaded page starts without it
+        st.base = undefined;
         this.refreshBase(st);
         break;
       }
