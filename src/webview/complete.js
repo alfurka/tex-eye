@@ -60,59 +60,112 @@ const PACKAGES = [
 ];
 const CLASSES = ['article', 'report', 'book', 'beamer', 'standalone', 'memoir', 'scrartcl', 'IEEEtran'];
 
+const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
 const plain = (labels, type) => labels.map((label) => ({ label, type }));
+const packageOptions = plain(PACKAGES, 'namespace');
+const classOptions = plain(CLASSES, 'namespace');
 const commandOptions = COMMANDS.map(([name, tail, detail]) => {
   const label = '\\' + name;
   if (!tail.includes('#')) return { label, apply: label + tail, detail, type: 'keyword' };
   let n = 0;
   return snippetCompletion(label.replace(/\\/g, '\\\\') + tail.replace(/\\/g, '\\\\').replace(/#/g, () => '${' + (++n) + '}'), { label, detail, type: 'keyword' });
 });
+const builtinCommands = new Set(commandOptions.map((o) => o.label));
+
+const bibCache = new WeakMap();
+const auxCache = new WeakMap();
+const ownCache = new WeakMap();
+
+const cached = (map, obj, build) => {
+  if (!obj || typeof obj !== 'object') return [];
+  let v = map.get(obj);
+  if (!v) map.set(obj, v = build(obj));
+  return v;
+};
+
+const bibOptions = (bib) => cached(bibCache, bib, (o) => {
+  const opts = [];
+  for (const k in o) if (has(o, k)) {
+    const b = o[k];
+    opts.push({ label: k, detail: b ? `${b.a || ''} ${b.y || ''}`.replace(/[{}\\~]/g, ' ').trim() : '', type: 'text' });
+  }
+  return opts;
+});
+
+const auxOptions = (aux) => cached(auxCache, aux, (o) => {
+  const opts = [];
+  for (const k in o) if (has(o, k)) opts.push({ label: k, detail: o[k] != null ? String(o[k]) : '', type: 'variable' });
+  return opts;
+});
+
+const ownOptions = (defs) => cached(ownCache, defs, (list) => {
+  const seen = new Set(), own = [];
+  for (const d of list) {
+    if (/^\\[a-zA-Z]+$/.test(d.name) && !seen.has(d.name) && !builtinCommands.has(d.name)) {
+      seen.add(d.name);
+      own.push({ label: d.name, detail: 'macro', type: 'function' });
+    }
+  }
+  return own.length ? [...own, ...commandOptions] : commandOptions;
+});
+
+function isEscaped(context, from) {
+  const line = context.state.doc.lineAt(from);
+  let n = 0;
+  for (let i = from - 1; i >= line.from && line.text.charCodeAt(i - line.from) === 92; i--) n++;
+  return (n & 1) === 1;
+}
+
+function argFrom(m) {
+  let i = Math.max(m.text.lastIndexOf('{'), m.text.lastIndexOf(',')) + 1;
+  while (i < m.text.length && (m.text[i] === ' ' || m.text[i] === '\t')) i++;
+  return m.from + i;
+}
+
+const validWithExt = (re, gen) => (text, _from, _to, state) => state.field(externalField).gen === gen && re.test(text);
 
 export function texComplete(context) {
   const st = context.state;
-  let m = context.matchBefore(/\\(?:eq|c|C|auto|page|name|v|sub)?ref\{[^{}]*$/);
-  if (m) {
+  const ext = st.field(externalField);
+  let m = context.matchBefore(/\\(?:eq|c|C|auto|page|name|v|sub)?ref\*?\{[^{}]*$/);
+  if (m && !isEscaped(context, m.from)) {
     const { num } = st.field(parseField);
-    const aux = st.field(externalField).aux;
-    const seen = new Set();
-    const options = [];
-    for (const [k, v] of num.labels) { seen.add(k); options.push({ label: k, detail: v.text != null ? `${v.name || ''} ${v.text}`.trim() : '', type: 'variable' }); }
-    for (const k in aux) if (!seen.has(k)) options.push({ label: k, detail: String(aux[k]), type: 'variable' });
-    const from = Math.max(m.text.lastIndexOf('{'), m.text.lastIndexOf(',')) + 1 + m.from;
-    return { from, options, validFor: /^[^{},]*$/ };
+    const base = auxOptions(ext.aux);
+    let options = base;
+    if (num.labels.size) {
+      options = [];
+      for (const [k, v] of num.labels) options.push({ label: k, detail: v && v.text != null ? `${v.name || ''} ${v.text}`.trim() : '', type: 'variable' });
+      for (const o of base) if (!num.labels.has(o.label)) options.push(o);
+    }
+    return { from: argFrom(m), options, validFor: validWithExt(/^(?![ \t])[^{},]*$/, ext.gen) };
   }
-  m = context.matchBefore(/\\[cC]ite[a-zA-Z]*\*?(?:\[[^\]]*\]){0,2}\{[^{}]*$|\\(?:text|paren|foot|auto)cite\*?(?:\[[^\]]*\]){0,2}\{[^{}]*$/);
-  if (m) {
+  m = context.matchBefore(/\\(?:[cC]ite[a-zA-Z]*|(?:[tT]ext|[pP]aren|[fF]oot|[aA]uto|no)cite)\*?(?:\[[^\]]*\]){0,2}\{[^{}]*$/);
+  if (m && !isEscaped(context, m.from)) {
     const { num } = st.field(parseField);
-    const bib = st.field(externalField).bib;
-    const options = [];
-    const seen = new Set();
-    for (const k in bib) { seen.add(k); options.push({ label: k, detail: `${bib[k].a} ${bib[k].y}`.replace(/[{}\\~]/g, ' '), type: 'text' }); }
-    for (const [k, v] of num.bibitems) if (!seen.has(k)) options.push({ label: k, detail: v || '', type: 'text' });
-    const from = Math.max(m.text.lastIndexOf('{'), m.text.lastIndexOf(',')) + 1 + m.from;
-    return { from, options, validFor: /^[^{},]*$/ };
+    const base = bibOptions(ext.bib);
+    let options = base;
+    if (num.bibitems.size) {
+      options = base.slice();
+      for (const [k, v] of num.bibitems) if (!has(ext.bib, k)) options.push({ label: k, detail: v || '', type: 'text' });
+    }
+    return { from: argFrom(m), options, validFor: validWithExt(/^(?![ \t])[^{},]*$/, ext.gen) };
   }
   m = context.matchBefore(/\\(?:begin|end)\{[a-zA-Z*]*$/);
-  if (m) {
+  if (m && !isEscaped(context, m.from)) {
     // the document's own environments (theorem names from the preamble) come first
     const { sc } = st.field(parseField);
     const names = [...new Set([...Object.keys(sc.meta.theorems), ...ENVS])];
-    return { from: m.from + m.text.indexOf('{') + 1, options: plain(names, 'type'), validFor: /^[a-zA-Z*]*$/ };
+    return { from: m.from + m.text.indexOf('{') + 1, options: plain(names, 'type'), validFor: validWithExt(/^[a-zA-Z*]*$/, ext.gen) };
   }
   m = context.matchBefore(/\\usepackage(?:\[[^\]]*\])?\{[^{}]*$/);
-  if (m) return { from: Math.max(m.text.lastIndexOf('{'), m.text.lastIndexOf(',')) + 1 + m.from, options: plain(PACKAGES, 'namespace'), validFor: /^[\w-]*$/ };
+  if (m && !isEscaped(context, m.from)) return { from: argFrom(m), options: packageOptions, validFor: /^[\w-]*$/ };
   m = context.matchBefore(/\\documentclass(?:\[[^\]]*\])?\{[^{}]*$/);
-  if (m) return { from: m.from + m.text.lastIndexOf('{') + 1, options: plain(CLASSES, 'namespace'), validFor: /^[\w-]*$/ };
+  if (m && !isEscaped(context, m.from)) return { from: argFrom(m), options: classOptions, validFor: /^[\w-]*$/ };
   // commands: once two letters are typed, or on request (Ctrl-Space)
   m = context.matchBefore(/\\[a-zA-Z]*$/);
-  if (m && (context.explicit || m.text.length >= 3)) {
+  if (m && !isEscaped(context, m.from) && (context.explicit || m.text.length >= 3)) {
     const { sc } = st.field(parseField);
-    const seen = new Set();
-    const own = [];
-    for (const d of sc.meta.defs) {
-      if (/^\\[a-zA-Z]+$/.test(d.name) && !seen.has(d.name)) { seen.add(d.name); own.push({ label: d.name, detail: 'macro', type: 'function' }); }
-    }
-    return { from: m.from, options: [...own, ...commandOptions], validFor: /^\\[a-zA-Z]*$/ };
+    return { from: m.from, options: ownOptions(sc.meta.defs), validFor: validWithExt(/^\\[a-zA-Z]*$/, ext.gen) };
   }
   return null;
 }

@@ -135,3 +135,94 @@ test('corporate BibTeX authors in braces with "and" stay intact', () => {
   project.parseBib('@techreport{wb2024,\n  author = {{World Bank and IMF}},\n  title = {Outlook},\n  year = {2024}\n}\n', bib);
   assert.equal(bib.wb2024.a, 'World Bank and IMF');
 });
+
+test('BibTeX parser handles examples/refs.bib, @string/#, () entries, comments, names, and prevents shadowing/leakage', () => {
+  const refs = {};
+  project.parseBib(fs.readFileSync(new URL('../examples/refs.bib', import.meta.url), 'utf8'), refs);
+  assert.deepEqual(Object.keys(refs), ['card1994', 'neumark2008', 'dube2010', 'cengiz2019', 'uncited2020']);
+  assert.equal(refs.card1994.r, "Card, David, and Alan B. Krueger. 1994. ``Minimum Wages and Employment: A Case Study of the Fast-Food Industry in {New Jersey} and {Pennsylvania}.'' \\emph{American Economic Review} 84 (4): 772--793.");
+
+  const out = {};
+  project.parseBib([
+    '% @article{ghost1, author = {G}, year = {1900}}',
+    '@comment{ @article{ghost2, author = {G}, year = {1901}} }',
+    '@preamble{"\\noop{}"}',
+    '@string{p = {American }} @string{aer = p # "Economic Review"}',
+    '@article{s24, abstract = {author = {Fake, X} and year = {1900}}, author = {Real, Alice}, title = {T}, journal = aer, year = {2024}}',
+    'Stray prose: year = {1999}, journal = {Leak}',
+    '@article(p22, author = "Kelly, Kelly and {Jean} {Dupont}", title = {Note (1)}, journal = "J. " # {Tests}, year = 2022)',
+    '@misc{c23, author = {{Acme, Inc.} Research}, title = {R}, year = {2023}}',
+  ].join('\n'), out);
+  assert.deepEqual(Object.keys(out).sort(), ['c23', 'p22', 's24']);
+  assert.deepEqual([out.s24.a, out.s24.y], ['Real', '2024']);
+  assert.ok(out.s24.r.includes('\\emph{American Economic Review}') && !out.s24.r.includes('Leak'));
+  assert.equal(out.p22.a, 'Kelly and {Dupont}');
+  assert.ok(out.p22.r.startsWith('Kelly, Kelly, and {Jean} {Dupont}. 2022.') && out.p22.r.includes('\\emph{J. Tests}'));
+  assert.equal(out.c23.a, 'Research');
+  assert.equal(project.formatReference('book', 'title = {Solo}, publisher = {Press}', 'Ada Lovelace', '1843'), 'Lovelace, Ada. 1843. \\emph{Solo}. Press.');
+});
+
+test('parseAux handles nested braces and preserves \\nobreakspace and \\ ', () => {
+  const aux = {};
+  project.parseAux([
+    '\\newlabel{sec:a}{{\\textbf{\\textit{1}}}{2}}',
+    '\\newlabel{sec:a@cref}{{[section][1][]1}{[1][2][]2}}',
+    '\\newlabel{eq:1}{{\\textup{\\tagform@{2.1}}}{4}{Eq}{equation.2.1}{}}',
+    '\\newlabel{tab:1}{{A\\nobreakspace {}1}{3}}',
+    '\\newlabel{sec:2}{{Section\\ 2}{5}}',
+  ].join('\n'), aux);
+  assert.deepEqual(aux, { 'sec:a': '1', 'eq:1': '2.1', 'tab:1': 'A 1', 'sec:2': 'Section 2' });
+});
+
+test('stripComments backslash parity, findRoot edge cases, and gatherInputs cycles/proto names', async () => {
+  const dir = make({
+    'main.tex': '% !TEX root = main.tex\n\\documentclass{article}\n\\begin{document}\nLine \\\\% \\input{skip}\n100\\% \\input{constructor}\n\\input{a}\n\\input{main}\n\\input{sections/a.ltx}\n\\end{document}\n',
+    'decoy.tex': '\\documentclass{article}\n\\begin{document}\n\\input{data}\n\\end{document}\n',
+    'skip.tex': 'Skip\n',
+    'constructor.tex': 'Proto!\n',
+    'a.tex': 'A \\input{b}\n',
+    'b.tex': 'B \\input{./a}\n',
+    'sections/a.ltx': '% \\documentclass{article}\n% \\begin{document}\nChapter.\n',
+    'sections/sub.tex': '% !TEX root = ../main.tex\n\\documentclass[../main.tex]{subfiles}\n\\begin{document}\nSub.\n\\end{document}\n',
+    'sections/late.tex': '\\documentclass{article}\n\\begin{document}\n% !TEX root = ../main.tex\n\\end{document}\n',
+    'sections/dir.tex': '% !TEX root = .\nText.\n',
+  });
+  const ext = await gather(dir);
+  assert.deepEqual(Object.keys(ext.inputs).sort(), ['a', 'b', 'constructor', 'sections/a.ltx']);
+  assert.equal(ext.inputs.constructor, 'Proto!\n');
+  const rootOf = (f) => project.findRoot(path.join(dir, f), fs.readFileSync(path.join(dir, f), 'utf8'));
+  assert.equal(await rootOf('main.tex'), null);
+  assert.equal(await rootOf('sections/a.ltx'), path.join(dir, 'main.tex'));
+  assert.equal(await rootOf('sections/sub.tex'), path.join(dir, 'main.tex'));
+  assert.equal(await rootOf('sections/late.tex'), null);
+  assert.equal(await rootOf('sections/dir.tex'), null);
+});
+
+test('gatherExternal ignores commented \\begin{document}, consults overlay, breaks on first bib match, and caches aux/bib', async () => {
+  const dir = make({
+    'main.tex': '\\documentclass{article}\n% \\begin{document}\n\\newcommand{\\disk}{1}\n\\addbibresource{refs.bib}\n\\begin{document}\n\\input{sections/ch1}\n\\end{document}\n',
+    'sections/ch1.tex': 'Ch \\cite{k1}.\n',
+    'refs.bib': '@article{k1, author = {Root, R.}, title = {Root}, year = {2020}}\n',
+    'sections/refs.bib': '@article{k2, author = {Local, L.}, title = {Ignored}, year = {2021}}\n',
+    'main.aux': '\\newlabel{sec:one}{{1}{1}}\n',
+  });
+  const ext1 = await gather(dir, 'sections/ch1.tex');
+  assert.ok(ext1.rootPreamble.includes('\\disk'));
+  assert.deepEqual([ext1.bib.k1.a, ext1.bib.k2, ext1.aux['sec:one']], ['Root', undefined, '1']);
+
+  ext1.bib.k1.a = 'MUTATED';
+  assert.equal((await gather(dir, 'sections/ch1.tex')).bib.k1.a, 'Root');
+
+  const overlay = (p) => (p === path.join(dir, 'main.tex')
+    ? '\\documentclass{article}\n\\newcommand{\\live}{1}\n\\addbibresource{refs.bib}\n\\begin{document}\n\\input{sections/ch1}\n\\end{document}\n'
+    : p === path.join(dir, 'refs.bib') ? '@article{k1, author = {Overlay, O.}, title = {Live}, year = {2025}}\n' : null);
+  const extOv = await gather(dir, 'sections/ch1.tex', { overlay });
+  assert.ok(extOv.rootPreamble.includes('\\live'));
+  assert.deepEqual([extOv.bib.k1.a, extOv.bib.k1.y], ['Overlay', '2025']);
+  assert.equal((await gather(dir, 'sections/ch1.tex')).bib.k1.a, 'Root');
+
+  fs.writeFileSync(path.join(dir, 'main.aux'), '\\newlabel{sec:one}{{99}{1}}\n');
+  fs.writeFileSync(path.join(dir, 'refs.bib'), '@article{k1, author = {Updated, U.}, title = {Updated Entry}, year = {2026}}\n');
+  const ext3 = await gather(dir, 'sections/ch1.tex');
+  assert.deepEqual([ext3.aux['sec:one'], ext3.bib.k1.a, ext3.bib.k1.y], ['99', 'Updated', '2026']);
+});

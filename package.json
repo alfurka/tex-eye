@@ -2,7 +2,7 @@
   "name": "tex-eye",
   "displayName": "TeX Eye",
   "description": "Overleaf-style visual editor for LaTeX in VS Code: math, headings, references, tables, figures, and live git diffs with per-change revert.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "alfurka",
   "private": true,
   "license": "MIT",
@@ -38,7 +38,7 @@
     "package": "node build.mjs && vsce package --no-dependencies -o tex-eye.vsix",
     "install-local": "npm run package && code --install-extension tex-eye.vsix --force",
     "pretest": "node build.mjs",
-    "test": "node --test test/scan.test.mjs test/flow.test.mjs test/color.test.mjs test/table.test.mjs test/build.test.mjs test/project.test.mjs test/tikz.test.mjs test/git.test.mjs test/changes.test.mjs && node test/shot.mjs examples/demo.tex .shots test/demo.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/paper.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/lines.scenario.mjs && node test/shot.mjs examples/demo.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs test/changes.tex .shots test/changes.scenario.mjs && node test/shot.mjs test/cells.tex .shots test/cells.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz-changes.scenario.mjs && node test/shot.mjs test/tikz.tex .shots test/tikz.scenario.mjs && node test/shot.mjs test/tikz-engine.tex .shots test/tikz-engine.scenario.mjs",
+    "test": "node --test test/scan.test.mjs test/flow.test.mjs test/color.test.mjs test/table.test.mjs test/build.test.mjs test/project.test.mjs test/tikz.test.mjs test/git.test.mjs test/changes.test.mjs test/figures.test.mjs && node test/shot.mjs examples/demo.tex .shots test/demo.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/paper.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/lines.scenario.mjs && node test/shot.mjs examples/demo.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs test/changes.tex .shots test/changes.scenario.mjs && node test/shot.mjs test/cells.tex .shots test/cells.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz-changes.scenario.mjs && node test/shot.mjs test/tikz.tex .shots test/tikz.scenario.mjs && node test/shot.mjs test/tikz-engine.tex .shots test/tikz-engine.scenario.mjs",
     "test:e2e": "bash test/e2e/run.sh"
   },
   "contributes": {
@@ -182,11 +182,11 @@
         },
         {
           "command": "texEye.nextChange",
-          "when": "activeCustomEditorId == 'texEye.editor'"
+          "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
         },
         {
           "command": "texEye.previousChange",
-          "when": "activeCustomEditorId == 'texEye.editor'"
+          "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
         },
         {
           "command": "texEye.revertChange",

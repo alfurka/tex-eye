@@ -3,8 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { scan } from '../src/webview/latex.js';
-import { cssColor } from '../src/webview/color.js';
-import { texToHtml, renderMath, setMacros } from '../src/webview/render.js';
+import { cssColor, findColor } from '../src/webview/color.js';
+import { texToHtml, renderMath, setMacros, isMathError, withGlue, macroHtml, wrapParts, titleHtml, referencesHtml, renderGen } from '../src/webview/render.js';
 
 test('named colors, models and mixes', () => {
   const css = (spec, model = null, meta = null) => cssColor(spec, model, meta);
@@ -132,4 +132,97 @@ test('math: KaTeX is given the color an xcolor name or a mix stands for', () => 
   assert.ok(!html.includes('tv-math-err'), 'a mix is not a KaTeX error');
   for (const c of ['#c43119', '#1e6b52', '#990000']) assert.ok(html.includes(`--tv-c:${c};`), c);
   setMacros([], null);
+});
+
+test('color models reject non-finite values, clamp outputs, and handle negative hsb hues', () => {
+  for (const bad of [
+    cssColor('Infinity,0,0', 'rgb'), cssColor('0,Infinity,0', 'RGB'), cssColor('-Infinity', 'gray'),
+    cssColor('Infinity,0,0,0', 'cmyk'), cssColor('Infinity,1,1', 'hsb'),
+    cssColor('red!Infinity!black'), cssColor('bad', null, { colors: { bad: [Infinity, 0, 0] } }),
+  ]) assert.equal(bad, null);
+  assert.deepEqual(findColor('2,-1,0.5', 'rgb'), [1, 0, 0.5]);
+  assert.deepEqual(findColor('300,-5,0', 'RGB'), [1, 0, 0]);
+  assert.deepEqual(findColor('2', 'gray'), [1, 1, 1]);
+  // SWOP polynomial on pure yellow overshoots 255 in red unless clamped to [0, 1]
+  assert.ok(findColor('0,0,1,0', 'cmyk').every((x) => x >= 0 && x <= 1));
+  assert.equal(cssColor('-0.4,1,1', 'hsb'), cssColor('0.6,1,1', 'hsb'));
+  assert.equal(cssColor('-0.9,1,1', 'hsb'), cssColor('0.1,1,1', 'hsb'));
+  assert.equal(cssColor('0,2,-1', 'hsb'), '#000000');
+});
+
+test('renderMath isolates macros, handles color spacing/backslashes, and withGlue skips error spans', () => {
+  setMacros([], null);
+  renderMath('\\gdef\\leaked{99}\\leaked', false);
+  assert.ok(isMathError(renderMath('\\leaked', false)), '\\gdef in renderMath must not leak');
+  setMacros([{ name: '\\epsilon', tex: '{\\epsilon}{\\gdef\\leakedtwo{1}\\varepsilon}' }], null);
+  assert.ok(isMathError(renderMath('\\leakedtwo', false)), '\\renewcommand test render must not leak');
+
+  // signature: no newline collision, ignores hlColor/wrapMacros, falls back to colorSig
+  assert.equal(setMacros([{ name: '\\a', tex: '{\\a}{1\n2}' }], null), true);
+  assert.equal(setMacros([{ name: '\\a', tex: '{\\a}{1}' }, { name: '\\b', tex: '{\\b}{2}' }], null), true);
+  const meta1 = { colors: { c: [1, 0, 0] }, svgnames: false, hlColor: '#ffff00', wrapMacros: { w: {} }, colorSig: 's1' };
+  const meta2 = { colors: { c: [1, 0, 0] }, svgnames: false, hlColor: '#00ff00', wrapMacros: { w: { color: '#ff0000' } }, colorSig: 's2' };
+  assert.equal(setMacros([], meta1), true);
+  const g = renderGen;
+  assert.equal(setMacros([], meta2), false);
+  assert.equal(renderGen, g);
+  assert.equal(setMacros([], { colorSig: 'a' }), true);
+  assert.equal(setMacros([], { colorSig: 'b' }), true);
+
+  setMacros([], null);
+  assert.ok(renderMath('\\textcolor {red}{x}', false).includes('--tv-c:#ff0000;'));
+  assert.ok(!renderMath('a \\\\textcolor{red}{x}', false).includes('--tv-c:#ff0000;'));
+  assert.ok(renderMath('a \\\\\\textcolor{red}{x}', false).includes('--tv-c:#ff0000;'));
+
+  const errHtml = renderMath('\\noSuchKatexCmd', false);
+  assert.ok(isMathError(errHtml));
+  const glued = withGlue(errHtml, '(', ').');
+  assert.ok(glued.startsWith('<span class="tv-nowrap"><span class="tv-glue">(</span><span class="tv-math-err"'));
+});
+
+test('macroHtml, wrapParts, texToHtml, titleHtml, referencesHtml edge cases', () => {
+  // Exponential expansion budget stops DoS bomb
+  const bomb = Object.assign(scan('').meta, {
+    textMacros: { a: '\\b'.repeat(8), b: '\\c'.repeat(8), c: '\\d'.repeat(8), d: '\\e'.repeat(8), e: 'x' },
+  });
+  const out = macroHtml('a', { meta: bomb });
+  assert.ok(typeof out === 'string' && out.length <= 256);
+
+  // MATHY / macroHtml: don't treat \_, \url, \ref, \cite, or prose+\ensuremath as pure math
+  const meta = Object.assign(scan('').meta, {
+    textMacros: {
+      pkg: 'my\\_package',
+      repo: '\\url{https://example.com/a_b}',
+      eq: 'Eq.~\\ref{eq_1}',
+      cit: '\\cite{doe_2024}',
+      pval: 'The \\ensuremath{p}-value',
+      pure: '\\ensuremath{\\mathbb{R}^n}',
+      stat: '11,672',
+    },
+  });
+  assert.equal(macroHtml('pkg', { meta }), 'my_package');
+  assert.equal(macroHtml('repo', { meta }), '<span class="tv-link">https://example.com/a_b</span>');
+  assert.equal(macroHtml('eq', { meta, refText: () => '1' }), 'Eq. 1');
+  assert.equal(macroHtml('eq', { meta, refText: () => '2' }), 'Eq. 2');       // dynamic macro not cached across ctx
+  assert.equal(macroHtml('cit', { meta, citeText: () => '[1]' }), '[1]');
+  const pval = macroHtml('pval', { meta });
+  assert.ok(!pval.includes('katex') && pval.includes('The') && pval.includes('value'));
+  assert.ok(macroHtml('pure', { meta }).includes('katex'));
+  assert.equal(macroHtml('stat', { meta }), '11,672');
+  assert.equal(macroHtml('stat', { meta }), '11,672');
+
+  // wrapParts: unescaped #1 (skips \#1 and ##1) and safe sentinel when body has U+E000
+  assert.deepEqual(wrapParts({ tmpl: '\\textbf{Item \\#1: #1}' }, { meta }), ['<strong>Item #1: </strong>', '']);
+  assert.deepEqual(wrapParts({ tmpl: '\\textbf{\uE000: #1}' }, { meta }), ['<strong>\uE000: </strong>', '']);
+
+  // texToHtml: closes unclosed colorsw when a token spans past scopeTo, and doesn't duplicate nested \thanks
+  const sw = texToHtml('{\\color{red} $a}b$}');
+  assert.equal((sw.match(/<span /g) || []).length, (sw.match(/<\/span>/g) || []).length);
+  assert.ok(sw.endsWith('</span>'));
+  const title = titleHtml({ author: 'Alice\\thanks{Dept\\thanks{Grant}}' }, {});
+  assert.equal((title.match(/tv-title-note"/g) || []).length, 1);
+
+  // referencesHtml sorts case-insensitively
+  const refs = referencesHtml([{ key: 'b', r: 'zeta' }, { key: 'a', r: 'Alpha' }]);
+  assert.ok(refs.indexOf('Alpha') < refs.indexOf('zeta'));
 });

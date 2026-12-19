@@ -4,11 +4,16 @@
 #
 #   awk -v v=0.3.1 -f scripts/release-notes.awk CHANGELOG.md
 function flush() { if (have) print buf; have = 0 }
-$0 == "## " v { on = 1; next }
-/^## / { on = 0 }
+{ sub(/\r$/, "") }
+/^[ \t]*```/ { if (on) { flush(); print }; fence = !fence; next }
+fence { if (on) print; next }
+/^## / {
+  flush()
+  rest = substr($0, 4)
+  on = (v != "" && index(rest, v) == 1 && substr(rest, length(v) + 1) ~ /^[ \t]*(\([^)]*\))?[ \t]*$/)
+  next
+}
 !on { next }
-/^```/ { flush(); print; fence = !fence; next }
-fence { print; next }
 /^[ \t]*$/ { flush(); print; next }
 !have || /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ || /^[#>|]/ { flush(); buf = $0; have = 1; next }
 { sub(/^[ \t]+/, ""); buf = buf " " $0 }

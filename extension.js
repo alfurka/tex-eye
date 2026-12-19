@@ -4,14 +4,25 @@
 const vscode = require('vscode');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const project = require('./lib/project');
 const build = require('./lib/build');
 const git = require('./lib/git');
 
 const VIEW_TYPE = 'texEye.editor';
+const hasOwn = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
+const stripComments = (s) => s.replace(/((?:^|[^\\])(?:\\\\)*)%[^\r\n]*/gm, '$1');
+
+function isInsideDir(filePath, rootDir) {
+  if (!rootDir) return false;
+  const rel = path.relative(path.resolve(rootDir), path.resolve(filePath));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+let activeProvider = null;
 
 function activate(context) {
-  const provider = new TexEyeProvider(context);
+  const provider = activeProvider = new TexEyeProvider(context);
   const openWith = (uri, side) => {
     const target = uri instanceof vscode.Uri ? uri
       : vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document.uri
@@ -49,7 +60,9 @@ function activate(context) {
   );
 }
 
-function deactivate() {}
+function deactivate() {
+  if (activeProvider) { activeProvider.dispose(); activeProvider = null; }
+}
 
 /** The git the user has pointed VS Code at (git.path), or the one on the PATH. */
 function gitBin() {
@@ -85,12 +98,18 @@ function positioner(document, norm) {
 
 function normOffset(document, pos) {
   const off = document.offsetAt(pos);
-  return document.eol === vscode.EndOfLine.CRLF ? off - pos.line : off;
+  if (off === 0 || document.eol !== vscode.EndOfLine.CRLF) return off;
+  const prefix = document.getText(new vscode.Range(new vscode.Position(0, 0), pos));
+  let crlf = 0;
+  for (let i = prefix.indexOf('\r\n'); i >= 0; i = prefix.indexOf('\r\n', i + 2)) crlf++;
+  return off - crlf;
 }
 
 // ---------------------------------------------------------------- project files (aux, bib, inputs, root preamble)
 
-function gatherExternal(document) {
+async function gatherExternal(document) {
+  if (document.uri.scheme !== 'file') return { aux: {}, bib: {}, rootPreamble: '', inputs: {}, inputFiles: {}, preambleFiles: [], rootDir: null };
+  const file = document.uri.fsPath, text = document.getText();
   let outDir = vscode.workspace.getConfiguration('latex-workshop', document.uri).get('latex.outDir');
   if (typeof outDir === 'string' && outDir && outDir !== '%DIR%') {
     const ws = vscode.workspace.getWorkspaceFolder(document.uri);
@@ -101,7 +120,7 @@ function gatherExternal(document) {
     const d = vscode.workspace.textDocuments.find((x) => x.uri.scheme === 'file' && x.uri.fsPath === p);
     return d ? d.getText() : null;
   };
-  return project.gatherExternal(document.uri.fsPath, document.getText(), { outDir, overlay });
+  return project.gatherExternal(file, text, { outDir, overlay });
 }
 
 // ---------------------------------------------------------------- provider
@@ -114,13 +133,35 @@ class TexEyeProvider {
     this.debugWaiters = new Map();
     this.debugId = 0;
     this.log = vscode.window.createOutputChannel('TeX Eye');
+    this.disposed = false;
     this.building = null;        // the panel whose project is being compiled
-    this.buildAgain = null;      // saved again while that ran: compile once more afterwards
+    this.buildAgain = null;      // { st, auto } saved/requested again while that ran: compile once more afterwards
     this.buildChild = null;
     this.lastBuild = 0;
     this.buildFailed = false;
     this.quietSave = false;
-    context.subscriptions.push(this.log, { dispose: () => { if (this.buildChild) this.buildChild.kill(); } });
+    context.subscriptions.push(this.log, { dispose: () => this.dispose() });
+  }
+
+  writeLog(text, line = true) { if (!this.disposed) this.log[line ? 'appendLine' : 'append'](text); }
+
+  disposePanel(st) {
+    this.panels.delete(st);
+    if (this.lastActive === st) this.lastActive = null;
+    for (const t of [st.refreshTimer, st.assetTimer, st.followTimer, st.baseTimer]) if (t) clearTimeout(t);
+    st.refreshTimer = st.assetTimer = st.followTimer = st.baseTimer = null;
+    for (const d of st.disposables.splice(0)) d.dispose();
+    if (st.gitWatch) { st.gitWatch.dispose(); st.gitWatch = null; }
+    for (const [id, w] of this.debugWaiters) if (w.st === st) { this.debugWaiters.delete(id); w.finish(null); }
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.buildChild) { this.buildChild.kill(); this.buildChild = null; }
+    this.buildAgain = null;
+    for (const st of [...this.panels]) this.disposePanel(st);
+    for (const [id, w] of this.debugWaiters) { this.debugWaiters.delete(id); w.finish(null); }
   }
 
   config() {
@@ -149,7 +190,9 @@ class TexEyeProvider {
     const st = {
       document, panel, applying: 0, queue: Promise.resolve(), cursor: null, ready: false,
       disposables: [], refreshTimer: null, assetTimer: null, changedAssets: new Set(), followTimer: null,
-      base: undefined, baseWhy: null, baseSeq: 0, baseTimer: null, gitWatch: null,
+      base: undefined, baseWhy: null, baseSeq: 0, baseTimer: null, basePromise: null, gitWatch: null,
+      inputFiles: {}, inputFileSet: new Set(), preambleFileSet: new Set(),
+      rootDir: document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : null,
     };
     this.panels.add(st);
     if (panel.active) this.lastActive = st;
@@ -161,19 +204,21 @@ class TexEyeProvider {
 
     if (document.uri.scheme === 'file') {
       const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(docDir, '**/*.{aux,bib,tex,sty,txt,pdf,png,jpg,jpeg,svg}'));
+        new vscode.RelativePattern(docDir, '**/*.{aux,bib,tex,sty,cls,txt,pdf,png,jpg,jpeg,svg,gif,webp,bmp}'));
       const onFile = (uri) => {
+        if (uri.fsPath === document.uri.fsPath) return;
         const rel = path.relative(docDir.fsPath, uri.fsPath).split(path.sep).join('/');
         // a .txt counts when the preamble pulls it in: macros written out by a statistics script
-        if (/\.(aux|bib|tex|sty)$/i.test(rel) || (st.preambleFiles || []).includes(uri.fsPath)) this.scheduleRefresh(st, 400);
+        if (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(uri.fsPath) || st.inputFileSet.has(uri.fsPath)) this.scheduleRefresh(st, 400);
         else if (/\.txt$/i.test(rel)) return;
         else {
           st.changedAssets.add(rel);
           if (st.assetTimer) clearTimeout(st.assetTimer);
           st.assetTimer = setTimeout(() => {
+            st.assetTimer = null;
             const paths = [...st.changedAssets];
             st.changedAssets.clear();
-            if (st.ready) panel.webview.postMessage({ type: 'assets', paths });
+            if (st.ready && this.panels.has(st)) panel.webview.postMessage({ type: 'assets', paths });
           }, 500);
         }
       };
@@ -181,22 +226,16 @@ class TexEyeProvider {
       st.disposables.push(watcher);
     }
 
-    panel.onDidDispose(() => {
-      this.panels.delete(st);
-      if (this.lastActive === st) this.lastActive = null;
-      for (const t of [st.refreshTimer, st.assetTimer, st.followTimer, st.baseTimer]) if (t) clearTimeout(t);
-      for (const d of st.disposables) d.dispose();
-      if (st.gitWatch) st.gitWatch.dispose();
-    });
-
+    panel.onDidDispose(() => this.disposePanel(st));
     panel.webview.html = this.html(panel.webview);
   }
 
   html(webview) {
     const media = (f) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', f)).toString();
-    const nonce = [...Array(32)].map(() => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 62)]).join('');
+    const nonce = crypto.randomBytes(16).toString('base64');
     const csp = webview.cspSource;
-    const boot = JSON.stringify({ tikzModule: media('tikz-render.mjs'), tikzRoot: media('tikz'), pdfModule: media('pdf.mjs'), standardFonts: media('standard_fonts') + '/', config: this.config() });
+    const boot = JSON.stringify({ tikzModule: media('tikz-render.mjs'), tikzRoot: media('tikz'), pdfModule: media('pdf.mjs'), standardFonts: media('standard_fonts') + '/', config: this.config() })
+      .replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${csp} data: blob:; style-src ${csp} 'unsafe-inline'; font-src ${csp} data:; worker-src blob:; script-src 'wasm-unsafe-eval' 'nonce-${nonce}' ${csp}; connect-src ${csp} data: blob:;">
@@ -233,50 +272,62 @@ class TexEyeProvider {
         break;
       }
       case 'edit':
-        st.queue = st.queue.then(() => this.applyEdit(st, m)).catch((e) => this.log.appendLine('edit failed: ' + (e && e.stack || e)));
+        st.queue = st.queue.then(() => this.applyEdit(st, m)).catch((e) => this.writeLog('edit failed: ' + (e && e.stack || e)));
         break;
       case 'cursor':
+        if (!Number.isFinite(m.offset)) break;
         st.cursor = m.offset;
-        if (st.panel.active && this.config().followCursor) this.revealInTextEditors(st, m.offset);
+        if (st.panel.active && vscode.workspace.getConfiguration('texEye').get('followCursor', true)) this.revealInTextEditors(st, m.offset);
         break;
-      case 'open': this.openRelative(st, m.path); break;
+      case 'open':
+        this.openRelative(st, m.path).catch((e) => this.writeLog('open failed: ' + (e && e.stack || e)));
+        break;
       case 'editInput':
-        st.queue = st.queue.then(() => this.editInput(st, m)).catch((e) => this.log.appendLine('table edit failed: ' + (e && e.stack || e)));
+        st.queue = st.queue.then(() => this.editInput(st, m)).catch((e) => this.writeLog('table edit failed: ' + (e && e.stack || e)));
         break;
       case 'debug': {
         const w = this.debugWaiters.get(m.id);
-        if (w) { this.debugWaiters.delete(m.id); w(m.result); }
+        if (w && w.st === st) { this.debugWaiters.delete(m.id); w.finish(m.result); }
         break;
       }
-      case 'log': this.log.appendLine(`[webview ${m.level || 'info'}] ${m.text}`); break;
+      case 'log': this.writeLog(`[webview ${m.level || 'info'}] ${m.text}`); break;
       default:
     }
   }
 
   async applyEdit(st, m) {
     const { document, panel } = st;
-    const reject = () => panel.webview.postMessage({ type: 'reject', seq: m.seq, version: document.version, text: normText(document) });
-    if (document.isClosed || m.baseVersion !== document.version) { reject(); return; }
-    const before = normText(document);
-    const posAt = positioner(document, before);
-    const edit = new vscode.WorkspaceEdit();
-    let expected = '', at = 0;
-    for (const c of m.changes) {
-      if (c.from < at || c.to < c.from || c.to > before.length) { reject(); return; }
-      edit.replace(document.uri, new vscode.Range(posAt(c.from), posAt(c.to)), c.insert);
-      expected += before.slice(at, c.from) + c.insert;
-      at = c.to;
+    const reject = (text) => {
+      if (this.panels.has(st)) panel.webview.postMessage({ type: 'reject', seq: m.seq, version: document.version, text: text !== undefined ? text : normText(document) });
+    };
+    try {
+      if (document.isClosed || m.baseVersion !== document.version || !Array.isArray(m.changes)) { reject(); return; }
+      const before = normText(document);
+      const posAt = positioner(document, before);
+      const edit = new vscode.WorkspaceEdit();
+      let expected = '', at = 0;
+      for (const c of m.changes) {
+        if (!c || !Number.isInteger(c.from) || !Number.isInteger(c.to) || typeof c.insert !== 'string'
+          || c.from < at || c.to < c.from || c.to > before.length) { reject(before); return; }
+        edit.replace(document.uri, new vscode.Range(posAt(c.from), posAt(c.to)), c.insert);
+        expected += before.slice(at, c.from) + c.insert;
+        at = c.to;
+      }
+      expected += before.slice(at);
+      st.applying++;
+      let ok = false;
+      try { ok = await vscode.workspace.applyEdit(edit); } finally { st.applying--; }
+      if (!ok) { reject(); return; }
+      if (!this.panels.has(st)) return;
+      const now = normText(document);
+      // If something else changed the document while the edit was in flight, send the real text along.
+      panel.webview.postMessage(now === expected
+        ? { type: 'ack', seq: m.seq, version: document.version }
+        : { type: 'ack', seq: m.seq, version: document.version, text: now });
+    } catch (e) {
+      this.writeLog('edit failed: ' + (e && e.stack || e));
+      try { reject(); } catch { /* panel disposed */ }
     }
-    expected += before.slice(at);
-    st.applying++;
-    let ok = false;
-    try { ok = await vscode.workspace.applyEdit(edit); } finally { st.applying--; }
-    if (!ok) { reject(); return; }
-    const now = normText(document);
-    // If something else changed the document while the edit was in flight, send the real text along.
-    panel.webview.postMessage(now === expected
-      ? { type: 'ack', seq: m.seq, version: document.version }
-      : { type: 'ack', seq: m.seq, version: document.version, text: now });
   }
 
   onDocChange(e) {
@@ -285,7 +336,7 @@ class TexEyeProvider {
     for (const st of this.panels) {
       if (st.document !== e.document) {
         // a file this document \\input's, or one its preamble pulls in, is being edited elsewhere: redraw as it changes
-        if (file && st.ready && (Object.values(st.inputFiles || {}).includes(file) || (st.preambleFiles || []).includes(file))) this.scheduleRefresh(st, 150);
+        if (file && st.ready && (st.inputFileSet.has(file) || st.preambleFileSet.has(file))) this.scheduleRefresh(st, 150);
         continue;
       }
       if (!st.ready || st.applying) continue;
@@ -296,14 +347,16 @@ class TexEyeProvider {
   /** A cell of a table kept in another file was edited in the visual editor: write it there. */
   async editInput(st, m) {
     const refuse = (why) => {
-      vscode.window.showWarningMessage(`TeX Eye: ${m.path} was not changed (${why}).`);
+      vscode.window.showWarningMessage(`TeX Eye: ${typeof m.path === 'string' ? m.path : 'input file'} was not changed (${why}).`);
       st.externalSig = null;                 // send the real content back
       this.scheduleRefresh(st, 0);
     };
-    const file = st.inputFiles && st.inputFiles[m.path];
-    if (!file) { refuse('file not found'); return; }
-    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-    if (doc.getText().slice(m.from, m.to) !== m.expect) { refuse('it changed on disk in the meantime'); return; }
+    if (typeof m.path !== 'string' || !hasOwn(st.inputFiles, m.path)) { refuse('file not found'); return; }
+    if (!Number.isInteger(m.from) || !Number.isInteger(m.to) || m.from < 0 || m.to < m.from
+      || typeof m.expect !== 'string' || typeof m.insert !== 'string') { refuse('invalid edit'); return; }
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(st.inputFiles[m.path]));
+    const text = doc.getText();
+    if (m.to > text.length || text.slice(m.from, m.to) !== m.expect) { refuse('it changed on disk in the meantime'); return; }
     const wasDirty = doc.isDirty;
     const edit = new vscode.WorkspaceEdit();
     edit.replace(doc.uri, new vscode.Range(doc.positionAt(m.from), doc.positionAt(m.to)), m.insert);
@@ -314,8 +367,15 @@ class TexEyeProvider {
   }
 
   onDocSaved(document) {
+    const file = document.uri.scheme === 'file' ? document.uri.fsPath : null;
+    const isTex = file && /\.(tex|ltx|bib|sty|cls)$/i.test(file);
     for (const st of this.panels) {
-      if (st.document === document || /\.(tex|bib|sty|cls)$/i.test(document.fileName)) this.scheduleRefresh(st, 300);
+      if (st.document === document || (file && (st.inputFileSet.has(file) || st.preambleFileSet.has(file)
+        || (isTex && st.document.uri.scheme === 'file'
+          && (isInsideDir(file, st.rootDir) || isInsideDir(file, path.dirname(st.document.uri.fsPath))
+            || isInsideDir(st.document.uri.fsPath, path.dirname(file))))))) {
+        this.scheduleRefresh(st, 300);
+      }
     }
     this.buildOnSave(document);
   }
@@ -327,12 +387,12 @@ class TexEyeProvider {
   // stops. In exactly that case its recipe is run from here (lib/build.js).
 
   buildOnSave(document) {
-    if (this.quietSave || vscode.window.activeTextEditor) return;      // LaTeX Workshop takes this save itself
+    if (this.quietSave || vscode.window.activeTextEditor?.document === document) return; // LaTeX Workshop takes this save itself
     if (!vscode.workspace.getConfiguration('texEye').get('buildOnSave', true)) return;
     const st = [...this.panels].find((s) => s.panel.active);
     if (!st || st.document.uri.scheme !== 'file') return;
     // the file in the visual editor, or one it \input's (a table cell edited there is saved to its own file)
-    if (st.document !== document && !Object.values(st.inputFiles || {}).includes(document.uri.fsPath)) return;
+    if (st.document !== document && !(document.uri.scheme === 'file' && st.inputFileSet.has(document.uri.fsPath))) return;
     const lw = vscode.workspace.getConfiguration('latex-workshop', st.document.uri);
     if (lw.get('latex.autoBuild.run', 'onFileChange') === 'never') return;
     if (Date.now() - this.lastBuild < lw.get('latex.autoBuild.interval', 1000)) return;
@@ -344,84 +404,103 @@ class TexEyeProvider {
     if (!st || st.document.uri.scheme !== 'file') return;
     if (st.document.isDirty) {
       this.quietSave = true;                 // this save is followed by the build asked for, not by one of its own
-      try { await st.document.save(); } finally { this.quietSave = false; }
+      let saved = false;
+      try { saved = await st.document.save(); } finally { this.quietSave = false; }
+      if (!saved) return;
     }
     await this.build(st, false);
   }
 
   async build(st, auto) {
-    if (this.building) { this.buildAgain = st; return; }               // one at a time
+    if (this.building) {
+      if (!this.buildAgain || this.buildAgain.auto || !auto) {
+        this.buildAgain = { st, auto: this.buildAgain && this.buildAgain.st === st ? this.buildAgain.auto && auto : auto };
+      }
+      return;
+    }
     this.building = st;
     this.lastBuild = Date.now();
     const complain = (text) => {
-      this.log.appendLine('[build] ' + text);
+      this.writeLog('[build] ' + text);
       // while typing with auto-save a broken state comes and goes: say it once, then stay in the status bar
       if (auto && this.buildFailed) { vscode.window.setStatusBarMessage('$(warning) TeX Eye: ' + text, 6000); return; }
-      vscode.window.showWarningMessage('TeX Eye: ' + text, 'Show Log').then((pick) => { if (pick) this.log.show(true); });
+      vscode.window.showWarningMessage('TeX Eye: ' + text, 'Show Log').then((pick) => { if (pick && !this.disposed) this.log.show(true); });
     };
     try {
       const file = st.document.uri.fsPath, text = st.document.getText();
       const rootFile = (await project.findRoot(file, text)) || file;
       const rootText = rootFile === file ? text : await fs.promises.readFile(rootFile, 'utf8').catch(() => '');
-      if (!/\\documentclass/.test(rootText)) {
+      if (!/\\documentclass\s*[\[{]/.test(stripComments(rootText))) {
         if (!auto) complain(`cannot find the root file of ${path.basename(file)}.`);
         return;
       }
       const uri = vscode.Uri.file(rootFile);
       const lw = vscode.workspace.getConfiguration('latex-workshop', uri);
       const folder = vscode.workspace.getWorkspaceFolder(uri);
-      const first = (vscode.workspace.workspaceFolders || [])[0];
       const fromFolder = lw.get('latex.build.fromFolder', '');
       const plan = build.plan(rootFile, {
         recipes: lw.get('latex.recipes'), tools: lw.get('latex.tools'), recipeDefault: lw.get('latex.recipe.default', 'first'),
         magic: lw.get('latex.build.enableMagicComments', true), outDir: lw.get('latex.outDir'), auxDir: lw.get('latex.auxDir'),
-        workspaceDir: first ? first.uri.fsPath : '',
+        workspaceDir: folder ? folder.uri.fsPath : '',
         cwd: fromFolder ? path.resolve(folder ? folder.uri.fsPath : path.dirname(rootFile), fromFolder) : path.dirname(rootFile),
       }, rootText);
       if (plan.error) {
         if (!auto) complain(plan.error + ' (TeX Eye compiles with the recipes of the LaTeX Workshop extension).');
         return;
       }
-      this.log.appendLine(`\n[build] ${rootFile} · recipe "${plan.recipe}"`);
+      this.writeLog(`\n[build] ${rootFile} · recipe "${plan.recipe}"`);
       const res = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: `TeX Eye: building ${path.basename(rootFile)}` },
-        () => build.run(plan, (s) => this.log.append(s), { onSpawn: (child) => { this.buildChild = child; } }));
-      this.buildChild = null;
+        () => build.run(plan, (s) => this.writeLog(s, false), { onSpawn: (child) => { this.buildChild = child; } }));
+      if (this.disposed) return;
       if (res.ok) {
         this.buildFailed = false;
-        this.log.appendLine('[build] done');
+        this.writeLog('[build] done');
         vscode.window.setStatusBarMessage(`$(check) TeX Eye: built ${path.basename(rootFile)}`, 4000);
       } else {
         complain(`the build of ${path.basename(rootFile)} failed at ${res.step} (${res.error || 'exit code ' + res.code}).`);
         this.buildFailed = true;
       }
-      for (const s of this.panels) this.scheduleRefresh(s, 200);      // new .aux: numbers the editor could not work out itself
+      const rootDir = path.dirname(rootFile);
+      for (const s of this.panels) {
+        const p = s.document.uri.scheme === 'file' ? s.document.uri.fsPath : null;
+        if (s === st || (p && (s.rootDir === rootDir || isInsideDir(p, rootDir) || isInsideDir(rootFile, s.rootDir)
+          || st.inputFileSet.has(p) || st.preambleFileSet.has(p)))) this.scheduleRefresh(s, 200);      // new .aux: numbers the editor could not work out itself
+      }
     } catch (e) {
-      this.log.appendLine('build failed: ' + (e && e.stack || e));
+      this.writeLog('build failed: ' + (e && e.stack || e));
     } finally {
+      this.buildChild = null;
       this.building = null;
       const again = this.buildAgain;
       this.buildAgain = null;
-      if (again && this.panels.has(again)) this.build(again, true);
+      if (again && !this.disposed && this.panels.has(again.st)) this.build(again.st, again.auto);
     }
   }
 
   scheduleRefresh(st, delay) {
+    if (!this.panels.has(st)) return;
     if (st.refreshTimer) clearTimeout(st.refreshTimer);
-    st.refreshTimer = setTimeout(async () => {
-      st.refreshTimer = null;
-      try {
-        const data = await gatherExternal(st.document);
-        st.inputFiles = data.inputFiles;
-        st.preambleFiles = data.preambleFiles;
-        delete data.inputFiles;
-        delete data.preambleFiles;
-        const sig = JSON.stringify(data);
-        if (sig === st.externalSig) return;
-        st.externalSig = sig;
-        if (this.panels.has(st)) st.panel.webview.postMessage({ type: 'external', data });
-      } catch (e) { this.log.appendLine('refresh failed: ' + (e && e.stack || e)); }
-    }, delay);
+    st.refreshTimer = setTimeout(() => { st.refreshTimer = null; this.refreshExternal(st); }, delay);
+  }
+
+  async refreshExternal(st) {
+    if (!this.panels.has(st)) return;
+    try {
+      const data = await gatherExternal(st.document);
+      if (!this.panels.has(st)) return;
+      st.inputFiles = data.inputFiles;
+      st.inputFileSet = new Set(Object.values(data.inputFiles));
+      st.preambleFileSet = new Set(data.preambleFiles);
+      st.rootDir = data.rootDir;
+      delete data.inputFiles;
+      delete data.preambleFiles;
+      delete data.rootDir;
+      const sig = JSON.stringify(data);
+      if (sig === st.externalSig) return;
+      st.externalSig = sig;
+      st.panel.webview.postMessage({ type: 'external', data });
+    } catch (e) { this.writeLog('refresh failed: ' + (e && e.stack || e)); }
   }
 
   // ---- changes since a commit
@@ -431,23 +510,27 @@ class TexEyeProvider {
   // may have moved: something in the repository's own directory changed, or the window came back.
 
   /** Send a panel the committed text of its file, or null when the view of changes is off or there is none. */
-  async refreshBase(st) {
-    if (!st.ready || !this.panels.has(st)) return;
+  refreshBase(st) {
+    if (!st.ready || !this.panels.has(st)) return Promise.resolve();
     const c = vscode.workspace.getConfiguration('texEye', st.document.uri);
     const seq = ++st.baseSeq;
-    let text = null, why = 'off';
-    if (c.get('showChanges', false)) {
-      if (st.document.uri.scheme !== 'file') why = 'repo';
-      else {
-        ({ text, why } = await git.baseText(st.document.uri.fsPath, c.get('changesBase', 'HEAD') || 'HEAD', gitBin()));
-        this.watchRepository(st);
-      }
-    } else if (st.gitWatch) { st.gitWatch.dispose(); st.gitWatch = null; }
-    if (seq !== st.baseSeq || !this.panels.has(st)) return;        // asked again meanwhile: that answer is the one
-    st.baseWhy = text == null ? why : null;
-    if (text === st.base) return;
-    st.base = text;
-    st.panel.webview.postMessage({ type: 'diffBase', text });
+    const p = (async () => {
+      const show = c.get('showChanges', false);
+      let text = null, why = 'off';
+      if (show) {
+        if (st.document.uri.scheme !== 'file') why = 'repo';
+        else ({ text, why } = await git.baseText(st.document.uri.fsPath, c.get('changesBase', 'HEAD') || 'HEAD', gitBin()));
+      } else if (st.gitWatch) { st.gitWatch.dispose(); st.gitWatch = null; }
+      if (seq !== st.baseSeq || !this.panels.has(st)) return;        // asked again meanwhile: that answer is the one
+      if (show && st.document.uri.scheme === 'file' && why !== 'repo' && why !== 'git'
+        && vscode.workspace.getConfiguration('texEye', st.document.uri).get('showChanges', false)) this.watchRepository(st);
+      st.baseWhy = text == null ? why : null;
+      if (text === st.base) return;
+      st.base = text;
+      st.panel.webview.postMessage({ type: 'diffBase', text });
+    })().finally(() => { if (st.basePromise === p) st.basePromise = null; });
+    st.basePromise = p;
+    return p;
   }
 
   refreshBases() { for (const st of this.panels) this.refreshBase(st); }
@@ -458,7 +541,7 @@ class TexEyeProvider {
     const taken = st.gitWatch = { dispose() {} };          // held, while git is asked where the repository is
     const dirs = await git.gitDirs(st.document.uri.fsPath, gitBin());
     if (!this.panels.has(st) || st.gitWatch !== taken) return;      // closed, or the view turned off, meanwhile
-    if (!dirs.length) { st.gitWatch = null; return; }
+    if (!dirs.length || !vscode.workspace.getConfiguration('texEye', st.document.uri).get('showChanges', false)) { st.gitWatch = null; return; }
     const again = () => {
       if (st.baseTimer) clearTimeout(st.baseTimer);
       st.baseTimer = setTimeout(() => { st.baseTimer = null; this.refreshBase(st); }, 300);
@@ -468,7 +551,7 @@ class TexEyeProvider {
       w.onDidChange(again); w.onDidCreate(again); w.onDidDelete(again);
       return w;
     });
-    st.gitWatch = { dispose() { for (const w of watchers) w.dispose(); } };
+    st.gitWatch = { dispose() { if (st.baseTimer) { clearTimeout(st.baseTimer); st.baseTimer = null; } for (const w of watchers) w.dispose(); } };
   }
 
   async toggleChanges() {
@@ -478,9 +561,12 @@ class TexEyeProvider {
     const at = c.inspect('showChanges');
     const target = at && at.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
       : at && at.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    const prevSeq = st ? st.baseSeq : 0;
     await c.update('showChanges', on, target);
-    if (!on || !st) return;
-    await this.refreshBase(st);
+    if (!on || !st || !st.ready || !this.panels.has(st)) return;
+    if (st.baseSeq === prevSeq) this.refreshBase(st);
+    while (st.basePromise) await st.basePromise;
+    if (!this.panels.has(st)) return;
     // nothing on the page to say why nothing is marked: say it here
     const name = path.basename(st.document.uri.fsPath), ref = c.get('changesBase', 'HEAD') || 'HEAD';
     const commit = ref === 'HEAD' ? 'the last commit' : ref;
@@ -497,42 +583,51 @@ class TexEyeProvider {
   // ---- keeping the visual pane and a text editor on the same document aligned
 
   onTextSelection(e) {
-    if (!this.config().followCursor || e.textEditor !== vscode.window.activeTextEditor) return;
+    if (!e.selections.length || e.textEditor !== vscode.window.activeTextEditor) return;
+    if (!vscode.workspace.getConfiguration('texEye').get('followCursor', true)) return;
     for (const st of this.panels) {
       if (st.document !== e.textEditor.document || !st.ready || st.panel.active || !st.panel.visible) continue;
       const offset = normOffset(st.document, e.selections[0].active);
       if (st.followTimer) clearTimeout(st.followTimer);
-      st.followTimer = setTimeout(() => st.panel.webview.postMessage({ type: 'command', name: 'follow', offset }), 80);
+      st.followTimer = setTimeout(() => { st.followTimer = null; if (this.panels.has(st)) st.panel.webview.postMessage({ type: 'command', name: 'follow', offset }); }, 80);
     }
   }
 
   revealInTextEditors(st, offset) {
-    for (const ed of vscode.window.visibleTextEditors) {
-      if (ed.document !== st.document) continue;
-      const norm = normText(st.document);
-      const pos = positioner(st.document, norm)(Math.min(offset, norm.length));
-      ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-    }
+    if (!Number.isFinite(offset)) return;
+    const editors = vscode.window.visibleTextEditors.filter((ed) => ed.document === st.document);
+    if (!editors.length) return;
+    const norm = normText(st.document);
+    const pos = positioner(st.document, norm)(Math.max(0, Math.min(Math.floor(offset), norm.length)));
+    const range = new vscode.Range(pos, pos);
+    for (const ed of editors) ed.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }
 
   async showSource() {
     const st = this.activePanel();
     if (!st) return;
     const norm = normText(st.document);
-    const pos = positioner(st.document, norm)(Math.min(st.cursor == null ? 0 : st.cursor, norm.length));
+    const raw = Number.isFinite(st.cursor) ? st.cursor : 0;
+    const pos = positioner(st.document, norm)(Math.max(0, Math.min(Math.floor(raw), norm.length)));
     await vscode.window.showTextDocument(st.document, { viewColumn: vscode.ViewColumn.Beside, selection: new vscode.Range(pos, pos) });
   }
 
   async openRelative(st, rel) {
+    if (typeof rel !== 'string' || !rel || st.document.uri.scheme !== 'file') return;
     const dir = path.dirname(st.document.uri.fsPath);
-    for (const cand of [rel, rel + '.tex']) {
-      const p = path.resolve(dir, cand);
-      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        const uri = vscode.Uri.file(p);
-        if (/\.tex$/i.test(p)) await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
-        else await vscode.commands.executeCommand('vscode.open', uri);
-        return;
-      }
+    const roots = [st.rootDir, dir, ...(vscode.workspace.workspaceFolders || []).map((f) => (f.uri.scheme === 'file' ? f.uri.fsPath : null))].filter(Boolean);
+    const cands = [];
+    if (hasOwn(st.inputFiles, rel)) cands.push(st.inputFiles[rel]);
+    for (const base of st.rootDir && st.rootDir !== dir ? [st.rootDir, dir] : [dir]) {
+      for (const name of [rel, rel + '.tex']) cands.push(path.resolve(base, name));
+    }
+    for (const p of new Set(cands)) {
+      if (!roots.some((r) => isInsideDir(p, r))) continue;
+      try { if (!(await fs.promises.stat(p)).isFile()) continue; } catch { continue; }
+      const uri = vscode.Uri.file(p);
+      if (/\.tex$/i.test(p)) await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
+      else await vscode.commands.executeCommand('vscode.open', uri);
+      return;
     }
     vscode.window.showWarningMessage(`TeX Eye: cannot find ${rel}`);
   }
@@ -553,7 +648,7 @@ class TexEyeProvider {
     const id = ++this.debugId;
     return new Promise((resolve) => {
       const timer = setTimeout(() => { this.debugWaiters.delete(id); resolve(null); }, 8000);
-      this.debugWaiters.set(id, (r) => { clearTimeout(timer); resolve(r); });
+      this.debugWaiters.set(id, { st, finish: (r) => { clearTimeout(timer); resolve(r); } });
       st.panel.webview.postMessage(Object.assign({ type: 'debug', id }, payload));
     });
   }

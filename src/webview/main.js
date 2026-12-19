@@ -9,7 +9,7 @@ import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { tags } from '@lezer/highlight';
 import {
   externalField, modeField, parseField, decoField, mathTip, setExternal, setMode, assetsChanged,
-  focusField, setFocus, neutralPos, commitCell, titlePartPos,
+  focusField, setFocus, neutralPos, commitCell, titlePartPos, togglePreamble,
 } from './decorate.js';
 import { LIST_ENVS } from './latex.js';
 import { figureStats, invalidateAssets } from './figures.js';
@@ -24,8 +24,9 @@ const saved = (vscode && vscode.getState()) || {};
 
 let view = null;
 const errors = [];
-window.addEventListener('error', (e) => { errors.push(String(e.message)); post({ type: 'log', level: 'error', text: String(e.message) }); });
-window.addEventListener('unhandledrejection', (e) => { errors.push(String(e.reason)); });
+const pushErr = (x) => { if (errors.length >= 50) errors.shift(); errors.push(String(x)); };
+window.addEventListener('error', (e) => { pushErr(e.message); post({ type: 'log', level: 'error', text: String(e.message) }); });
+window.addEventListener('unhandledrejection', (e) => pushErr(e.reason));
 
 // ------------------------------------------------------------------ sync
 //
@@ -70,7 +71,7 @@ function onAck(msg) {
   inflight = null;
   // The host attaches the full text when something else changed the document alongside our edit.
   if (typeof msg.text === 'string') applyRemote(msg.version, msg.text);
-  else if (unsent) flush();
+  if (unsent && !inflight) flush();
 }
 
 function diffChange(oldDoc, text) {
@@ -79,8 +80,10 @@ function diffChange(oldDoc, text) {
   const max = Math.min(old.length, text.length);
   let p = 0;
   while (p < max && old.charCodeAt(p) === text.charCodeAt(p)) p++;
+  if (p > 0 && old.charCodeAt(p - 1) >= 0xd800 && old.charCodeAt(p - 1) <= 0xdbff) p--;
   let s = 0;
   while (s < max - p && old.charCodeAt(old.length - 1 - s) === text.charCodeAt(text.length - 1 - s)) s++;
+  if (s > 0 && old.charCodeAt(old.length - s) >= 0xdc00 && old.charCodeAt(old.length - s) <= 0xdfff) s--;
   return ChangeSet.of({ from: p, to: old.length - s, insert: text.slice(p, text.length - s) }, old.length);
 }
 
@@ -90,6 +93,8 @@ function onSync(msg) {
 }
 
 function applyRemote(version, text) {
+  if (version < confirmedVersion) return;
+  const advanced = version > confirmedVersion;
   if (inflight) { // based on a version that no longer exists: the host rejects it; treat it as not yet sent
     unsent = unsent ? inflight.compose(unsent) : inflight;
     inflight = null;
@@ -105,12 +110,12 @@ function applyRemote(version, text) {
   const Lp = unsent.map(R, true);
   if (!Rp.empty) view.dispatch({ changes: Rp, annotations: remote.of(true) });
   unsent = Lp.empty ? null : Lp;
-  if (unsent) flush();
+  if (unsent && (!R.empty || advanced)) flush();
 }
 
 function onReject(msg) {
   // A rejection for an edit that was already folded back (after a sync) carries nothing new.
-  if (!inflight || msg.seq !== inflightSeq) return;
+  if (!inflight || msg.seq !== inflightSeq || msg.version < confirmedVersion) return;
   applyRemote(msg.version, msg.text);
 }
 
@@ -228,6 +233,7 @@ let cursorTimer = null;
 
 function create(msg) {
   const text = msg.text;
+  let dark = isDark();
   const state = EditorState.create({
     doc: text,
     extensions: [
@@ -255,16 +261,16 @@ function create(msg) {
         ...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...searchKeymap, indentWithTab,
       ]),
       EditorView.editorAttributes.compute([modeField], (s) => ({ class: s.field(modeField).source ? 'tv-source-mode' : 'tv-visual-mode' })),
-      darkCompartment.of(EditorView.darkTheme.of(isDark())),
+      darkCompartment.of(EditorView.darkTheme.of(dark)),
       linesCompartment.of(showLines ? lineNumbers : []),
       EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) {
           for (const tr of u.transactions) if (tr.docChanged && !tr.annotation(remote)) onLocalChange(tr.changes);
         }
-        if (u.selectionSet || u.docChanged) {
+        if ((u.selectionSet || u.docChanged) && u.view.hasFocus && u.transactions.some((tr) => !tr.annotation(remote))) {
           if (cursorTimer) clearTimeout(cursorTimer);
-          cursorTimer = setTimeout(() => post({ type: 'cursor', offset: view.state.selection.main.head }), 150);
+          cursorTimer = setTimeout(() => { if (view && view.hasFocus) post({ type: 'cursor', offset: view.state.selection.main.head }); }, 150);
         }
       }),
       EditorView.domEventHandlers({
@@ -283,9 +289,11 @@ function create(msg) {
     ? { selection: { anchor: cursor } }
     : { selection: { anchor: cursor }, effects: EditorView.scrollIntoView(cursor, { y: 'center' }) });
   if (document.hasFocus()) view.focus();
-  window.addEventListener('focus', () => { if (view && !view.hasFocus) view.focus(); });
-  new MutationObserver(() => view.dispatch({ effects: darkCompartment.reconfigure(EditorView.darkTheme.of(isDark())) }))
-    .observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+  window.addEventListener('focus', () => { if (view && !view.dom.contains(document.activeElement)) view.focus(); });
+  new MutationObserver(() => {
+    const next = isDark();
+    if (next !== dark) { dark = next; view.dispatch({ effects: darkCompartment.reconfigure(EditorView.darkTheme.of(dark)) }); }
+  }).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
 }
 
 function toggleSource() {
@@ -352,13 +360,14 @@ window.addEventListener('message', (e) => {
       else if (msg.name === 'nextChange') gotoChange(view, 1);
       else if (msg.name === 'previousChange') gotoChange(view, -1);
       else if (msg.name === 'revertChange') revertChange(view);
-      else if (msg.name === 'togglePreamble') view.dispatch({ effects: setMode.of({ preambleOpen: !view.state.field(modeField).preambleOpen }) });
+      else if (msg.name === 'togglePreamble') togglePreamble(view);
       else if (msg.name === 'follow') {
         // The cursor moved in a text editor showing the same file: keep that spot in view.
-        if (view.hasFocus) break;
+        if (view.hasFocus || !Number.isFinite(msg.offset)) break;
         const pos = Math.max(0, Math.min(view.state.doc.length, msg.offset));
         view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 140 }) });
       } else if (msg.name === 'reveal') {
+        if (!Number.isFinite(msg.offset)) break;
         const pos = Math.max(0, Math.min(view.state.doc.length, msg.offset));
         view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
         view.focus();
@@ -407,7 +416,7 @@ function applyConfig(cfg) {
 applyConfig(window.__TV__ && window.__TV__.config);
 
 // the table widgets talk to the host through the page (edits of \\input files, opening them)
-window.addEventListener('tv-post', (e) => { if (e.detail && e.detail.type === 'editInput') flush(); post(e.detail); });
+window.addEventListener('tv-post', (e) => { if (!e.detail) return; if (e.detail.type === 'editInput') flush(); post(e.detail); });
 window.addEventListener('visibilitychange', flush);
 window.addEventListener('pagehide', flush);
 window.__tv = { get view() { return view; }, debugState, flush, toggleSource };

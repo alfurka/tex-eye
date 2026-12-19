@@ -7,11 +7,13 @@ import { cssColor } from './color.js';
 let macros = {};
 let macroSig = null;
 let colorMeta = null;      // the document's colors, for the ones math names
-let cache = new Map();
+let cache = new Map(), cacheChars = 0;
+const CACHE_MAX = 4000, CACHE_CHARS = 20_000_000;
 export let renderGen = 0; // bumps whenever macros change, so widgets know to re-render
 
 export function setMacros(defs, meta = null) {
-  const sig = defs.map((d) => d.tex).join('\n') + '\n' + (meta && meta.colorSig || '');
+  const cSig = !meta ? '' : (meta.colors !== undefined || meta.svgnames !== undefined) ? [meta.colors || null, !!meta.svgnames] : (meta.colorSig || '');
+  const sig = JSON.stringify([defs.map((d) => d.tex), cSig]);
   colorMeta = meta;
   if (sig === macroSig) return false;
   macroSig = sig;
@@ -27,7 +29,11 @@ export function setMacros(defs, meta = null) {
         // every formula that says \small would be an error; then what was there stays.
         if (cmd === '\\renewcommand') {
           const n = /^\{[^{}]*\}\[(\d)\]/.exec(d.tex);
-          try { katex.renderToString(d.name + '{x}'.repeat(n ? Number(n[1]) : 0), opts); } catch (e) {
+          try {
+            katex.renderToString(d.name + '{x}'.repeat(n ? Number(n[1]) : 0), {
+              macros: Object.assign({}, macros), throwOnError: true, strict: 'ignore',
+            });
+          } catch (e) {
             if (was === undefined) delete macros[d.name]; else macros[d.name] = was;
           }
         }
@@ -36,35 +42,41 @@ export function setMacros(defs, meta = null) {
     }
   }
   cache = new Map();
+  cacheChars = 0;
   renderGen++;
   return true;
 }
 
 // KaTeX takes CSS colors only: give it the color that an xcolor name, a color of the document's
 // or a mix (red!60!black) stands for.
-const mathColors = (tex) => (tex.includes('color{') || tex.includes('color[')
-  ? tex.replace(/\\(textcolor|color|colorbox)\s*(?:\[([^\]]*)\]\s*)?\{([^{}#]*)\}/g, (m, cmd, model, spec) => {
+const mathColors = (tex) => (tex.includes('color')
+  ? tex.replace(/\\(textcolor|color|colorbox)\s*(?:\[([^\]]*)\]\s*)?\{([^{}#]*)\}/g, (m, cmd, model, spec, off, s) => {
+    let bs = 0;
+    while (off - 1 - bs >= 0 && s[off - 1 - bs] === '\\') bs++;
+    if (bs & 1) return m;
     const c = cssColor(spec, model, colorMeta);
     return c ? `\\${cmd}{${c}}` : m;
   })
   : tex);
 // …and its colors go through --tv-c like the colors of text, so a dark theme can lift them (app.css)
-const themedColors = (html) => html.replace(/(style="(?:[^"]*;)?)color:(#[0-9a-f]{6});/gi, '$1--tv-c:$2;');
+const themedColors = (html) => (html.includes('#')
+  ? html.replace(/(style="(?:[^"]*;)?)color:(#[0-9a-f]{6});/gi, '$1--tv-c:$2;')
+  : html);
 
 export function renderMath(tex, display) {
   const key = (display ? 'D' : 'I') + tex;
   let html = cache.get(key);
-  if (html !== undefined) return html;
+  if (html !== undefined) { cache.delete(key); cache.set(key, html); return html; }
   tex = mathColors(tex);
   try {
     html = katex.renderToString(tex, {
-      displayMode: display, throwOnError: true, strict: 'ignore', output: 'html', macros, trust: false,
+      displayMode: display, throwOnError: true, strict: 'ignore', output: 'html', macros: Object.assign({}, macros), trust: false,
     });
   } catch (e) {
     const msg = String(e && e.message || e).replace(/^KaTeX parse error: /, '');
     try {
       html = katex.renderToString(tex, {
-        displayMode: display, throwOnError: false, strict: 'ignore', output: 'html', macros, trust: false,
+        displayMode: display, throwOnError: false, strict: 'ignore', output: 'html', macros: Object.assign({}, macros), trust: false,
       });
       html = `<span class="tv-math-err" title="${esc(msg)}">${html}</span>`;
     } catch (e2) {
@@ -72,8 +84,14 @@ export function renderMath(tex, display) {
     }
   }
   html = themedColors(html);
-  if (cache.size > 8000) cache = new Map();
-  cache.set(key, html);
+  const sz = key.length + html.length;
+  if (sz <= CACHE_CHARS) {
+    while (cache.size >= CACHE_MAX || (cacheChars + sz > CACHE_CHARS && cache.size)) {
+      const [k, v] = cache.entries().next().value;
+      cache.delete(k); cacheChars -= k.length + v.length;
+    }
+    cache.set(key, html); cacheChars += sz;
+  }
   return html;
 }
 
@@ -92,7 +110,7 @@ export function withGlue(html, before, after) {
   if (!before && !after) return html;
   const g = (t) => `<span class="tv-glue">${esc(t)}</span>`;
   const h = html.indexOf(KATEX_HEAD);
-  if (html.endsWith(KATEX_TAIL) && h >= 0) {
+  if (!isMathError(html) && html.endsWith(KATEX_TAIL) && h >= 0) {
     let out = html;
     if (after) out = out.slice(0, -KATEX_TAIL.length) + g(after) + KATEX_TAIL;
     if (before) out = out.slice(0, h + KATEX_HEAD.length) + g(before) + out.slice(h + KATEX_HEAD.length);
@@ -121,31 +139,51 @@ export function colorAttrs(t) {
   };
 }
 
-const SLOT = '';        // stands for #1 while the body of a macro is drawn
 const NO_PARTS = ['', ''];
 const VOID_TAG = new Set(['br', 'hr', 'img', 'input', 'wbr']);
-const partsOf = new WeakMap();  // ctx -> Map(macro body -> [before, after])
+const REF_CITE = /\\(?:ref|eqref|cref|Cref|autoref|pageref|nameref|vref|subref|cite[a-z]*|Citet|Citep|Textcite|Parencite|nocite|citenum|thanks)\b/;
+const partsOf = new WeakMap();  // meta or ctx -> { gen, map }
+const macroOf = new WeakMap();  // meta -> { gen, map }
+
+function genMap(wm, key) {
+  let box = wm.get(key);
+  if (!box || box.gen !== renderGen) wm.set(key, box = { gen: renderGen, map: new Map() });
+  return box.map;
+}
 
 /**
  * What a macro of the document's own writes around its argument, as [before, after] HTML: the
  * "[Hugo: " and "]" of \newcommand{\hugo}[1]{\textcolor{red}{\textbf{[Hugo: #1]}}}, each in the
  * color and font the body gives it. Empty strings for a macro that writes nothing there.
  */
-export function wrapParts(t, ctx = {}) {
+export function wrapParts(t, ctx = {}, depth = 0, budget = null) {
   if (!t.tmpl) return NO_PARTS;
-  let made = partsOf.get(ctx);
-  if (!made) partsOf.set(ctx, made = new Map());
-  let parts = made.get(t.tmpl);
-  if (!parts) made.set(t.tmpl, parts = splitBody(t.tmpl, ctx));
+  const cacheKey = depth === 0 ? (ctx.meta && !REF_CITE.test(t.tmpl) ? ctx.meta : (!ctx.thanks ? ctx : null)) : null;
+  const made = cacheKey && genMap(partsOf, cacheKey);
+  if (made && made.has(t.tmpl)) return made.get(t.tmpl);
+  const st = budget || { n: 0, dyn: false };
+  const wasDyn = st.dyn; st.dyn = false;
+  const parts = splitBody(t.tmpl, ctx, depth, st);
+  const dyn = st.dyn; st.dyn = wasDyn || dyn;
+  if (made && !dyn && st.n < 256) made.set(t.tmpl, parts);
   return parts;
 }
 
-function splitBody(body, ctx) {
-  const depth = ctx.macroDepth || 0;
-  if (depth > 4) return NO_PARTS;
-  const html = texToHtml(body.replace('#1', SLOT), Object.assign({}, ctx, { macroDepth: depth + 1 }));
-  const at = html.indexOf(SLOT);
-  if (at < 0 || html.includes(SLOT, at + 1)) return NO_PARTS;
+function splitBody(body, ctx, depth, budget) {
+  if (depth > 4 || ++budget.n > 256) return NO_PARTS;
+  let slot = '\uE000\uE001';
+  while (body.includes(slot)) slot += '\uE001';
+  let sub = '', hits = 0;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '\\') { sub += body.slice(i, i + 2); i++; }
+    else if (body[i] === '#' && body[i + 1] === '#') { sub += '##'; i++; }
+    else if (body[i] === '#' && body[i + 1] === '1') { sub += slot; hits++; i++; }
+    else sub += body[i];
+  }
+  if (hits !== 1) return NO_PARTS;
+  const html = texToHtml(sub, ctx, depth + 1, budget);
+  const at = html.indexOf(slot);
+  if (at < 0 || html.includes(slot, at + slot.length)) return NO_PARTS;
   // the elements open where the argument goes are closed after what comes before it, and opened again for what follows
   const open = [];
   for (const m of html.slice(0, at).matchAll(/<(\/?)([a-zA-Z][\w-]*)[^>]*?(\/?)>/g)) {
@@ -155,7 +193,7 @@ function splitBody(body, ctx) {
   const shown = (h) => (/\S/.test(h.replace(/<[^>]*>/g, '')) ? h : '');
   return [
     shown(html.slice(0, at) + open.map((m) => `</${m[2]}>`).reverse().join('')),
-    shown(open.map((m) => m[0]).join('') + html.slice(at + 1)),
+    shown(open.map((m) => m[0]).join('') + html.slice(at + slot.length)),
   ];
 }
 
@@ -163,77 +201,125 @@ function splitBody(body, ctx) {
  * Convert a short run of LaTeX text to HTML. ctx may provide refText(key, name) and
  * citeText(token) for cross references.
  */
-export function texToHtml(src, ctx = {}) {
+export function texToHtml(src, ctx = {}, depth = 0, budget = null) {
   if (!src) return '';
+  const st = budget || { n: 0, dyn: false };
   const { tokens } = scan(src, { fragment: true, meta: ctx.meta });
   const ev = [];
+  let needSort = false, prevFrom = -1, prevTo = -1, thanksUntil = -1;
+  const push = (e) => {
+    if (e.from < prevFrom || (e.from === prevFrom && e.to < prevTo)) needSort = true;
+    prevFrom = e.from; prevTo = e.to;
+    ev.push(e);
+  };
   for (const t of tokens) {
+    if (t.from < thanksUntil) continue;
     switch (t.type) {
       case 'math':
-        ev.push({ from: t.from, to: t.to, html: renderMath(src.slice(t.body.from, t.body.to).replace(/\\label\s*\{[^{}]*\}/g, ''), t.display) });
+        push({ from: t.from, to: t.to, html: renderMath(src.slice(t.body.from, t.body.to).replace(/\\label\s*\{[^{}]*\}/g, ''), t.display) });
         break;
-      case 'sym': ev.push({ from: t.from, to: t.to, html: esc(t.text) }); break;
+      case 'sym': push({ from: t.from, to: t.to, html: esc(t.text) }); break;
       case 'style': case 'section': {
-        if (t.name === 'thanks' && ctx.thanks) {
-          // title block: the note moves under the block, a mark stays behind
-          ctx.thanks.push(src.slice(t.inner.from, t.inner.to));
-          ev.push({ from: t.from, to: t.to, html: `<sup class="tv-thanks">${thanksMark(ctx.thanks.length - 1)}</sup>` });
-          break;
+        if (t.name === 'thanks') {
+          st.dyn = true;
+          if (ctx.thanks) {
+            // title block: the note moves under the block, a mark stays behind
+            thanksUntil = t.to;
+            ctx.thanks.push(src.slice(t.inner.from, t.inner.to));
+            push({ from: t.from, to: t.to, html: `<sup class="tv-thanks">${thanksMark(ctx.thanks.length - 1)}</sup>` });
+            break;
+          }
         }
         const tag = t.type === 'section' ? STYLE_TAG.b : STYLE_TAG[t.kind] || ['', ''];
         const c = colorAttrs(t);
         // a macro of the document's: the fonts it sets its argument in, and what it writes around it
         const font = (t.font || []).map((k) => STYLE_TAG[k]);
-        const [before, after] = wrapParts(t, ctx);
-        ev.push({ from: t.open.from, to: t.open.to, html: before + (c ? `<span class="${c.class}" style="${c.style}">` : '') + tag[0] + font.map((f) => f[0]).join('') });
-        ev.push({ from: t.close.from, to: t.close.to, html: font.map((f) => f[1]).reverse().join('') + tag[1] + (c ? '</span>' : '') + after });
+        const [before, after] = wrapParts(t, ctx, depth, st);
+        push({ from: t.open.from, to: t.open.to, html: before + (c ? `<span class="${c.class}" style="${c.style}">` : '') + tag[0] + font.map((f) => f[0]).join('') });
+        push({ from: t.close.from, to: t.close.to, html: font.map((f) => f[1]).reverse().join('') + tag[1] + (c ? '</span>' : '') + after });
         break;
       }
       case 'colorsw': {          // \color{…}: a span from the command to the end of its group
         const c = colorAttrs(t);
-        ev.push({ from: t.from, to: t.to, html: c ? `<span class="${c.class}" style="${c.style}">` : '' });
-        if (c) ev.push({ from: t.scopeTo, to: t.scopeTo, html: '</span>' });
+        if (c) {
+          const sw = { open: false };
+          push({ from: t.from, to: t.to, html: `<span class="${c.class}" style="${c.style}">`, sw, swOpen: true });
+          push({ from: t.scopeTo, to: t.scopeTo, html: '</span>', sw, swOpen: false });
+        } else {
+          push({ from: t.from, to: t.to, html: '' });
+        }
         break;
       }
-      case 'ref': ev.push({ from: t.from, to: t.to, html: esc(ctx.refText ? ctx.refText(t) : t.keys.join(', ')) }); break;
-      case 'cite': ev.push({ from: t.from, to: t.to, html: esc(ctx.citeText ? ctx.citeText(t) : t.keys.join(', ')) }); break;
-      case 'url': ev.push({ from: t.from, to: t.to, html: `<span class="tv-link">${esc(t.url)}</span>` }); break;
+      case 'ref': st.dyn = true; push({ from: t.from, to: t.to, html: esc(ctx.refText ? ctx.refText(t) : t.keys.join(', ')) }); break;
+      case 'cite': st.dyn = true; push({ from: t.from, to: t.to, html: esc(ctx.citeText ? ctx.citeText(t) : t.keys.join(', ')) }); break;
+      case 'url': push({ from: t.from, to: t.to, html: `<span class="tv-link">${esc(t.url)}</span>` }); break;
       case 'cs':
-        if (t.br) ev.push({ from: t.from, to: t.to, html: '<br>' });
-        else if (t.name === 'and') ev.push({ from: t.from, to: t.to, html: ' &nbsp;·&nbsp; ' });
-        else ev.push({ from: t.from, to: t.to, html: macroHtml(t.name, ctx) || '' });
+        if (t.br) push({ from: t.from, to: t.to, html: '<br>' });
+        else if (t.name === 'and') push({ from: t.from, to: t.to, html: ' &nbsp;·&nbsp; ' });
+        else push({ from: t.from, to: t.to, html: macroHtml(t.name, ctx, depth, st) || '' });
         break;
-      case 'item': ev.push({ from: t.from, to: t.to, html: '• ' }); break;
-      case 'verb': ev.push({ from: t.from, to: t.to, html: `<code>${esc(src.slice(t.from, t.to))}</code>` }); break;
-      default: ev.push({ from: t.from, to: t.to, html: '' });
+      case 'item': push({ from: t.from, to: t.to, html: '• ' }); break;
+      case 'verb': push({ from: t.from, to: t.to, html: `<code>${esc(src.slice(t.from, t.to))}</code>` }); break;
+      default: push({ from: t.from, to: t.to, html: '' });
     }
   }
-  ev.sort((a, b) => a.from - b.from || a.to - b.to);
-  let out = '', pos = 0;
+  if (needSort) ev.sort((a, b) => a.from - b.from || a.to - b.to);
+  let out = '', pos = 0, openSw = 0;
   const plain = (s) => esc(s.replace(/[{}]/g, ''));
   for (const e of ev) {
-    if (e.from < pos) continue;
+    if (e.from < pos) {
+      if (e.sw && !e.swOpen && e.sw.open) { e.sw.open = false; openSw--; out += '</span>'; }
+      continue;
+    }
+    if (e.sw && !e.swOpen && !e.sw.open) continue;
     out += plain(src.slice(pos, e.from)) + e.html;
+    if (e.sw) {
+      if (e.swOpen) { e.sw.open = true; openSw++; }
+      else { e.sw.open = false; openSw--; }
+    }
     pos = e.to;
   }
-  return out + plain(src.slice(pos));
+  return out + plain(src.slice(pos)) + (openSw > 0 ? '</span>'.repeat(openSw) : '');
 }
 
 const THANKS = ['*', '†', '‡', '§', '¶', '‖'];
 const thanksMark = (i) => THANKS[i % THANKS.length].repeat(Math.floor(i / THANKS.length) + 1);
 
-const MATHY = /\\(ensuremath|math[a-z]+|operatorname|frac|hat|bar|tilde|widehat|overline|mathbb|mathcal)\b|[_^]/;
+const MATHY_CMD = /\\(math[a-z]+|operatorname|frac|hat|bar|tilde|widehat|overline|mathbb|mathcal)\b/;
+const NON_MATH_CMD = /\\(?:url|href|verb)\b/;
+
+function isPureMath(body) {
+  const s = body.trim();
+  if (!s || NON_MATH_CMD.test(s) || REF_CITE.test(s) || /(?:^|[^\\])(?:\\\\)*\$/.test(s)) return false;
+  if (/\\ensuremath\b/.test(s)) {
+    const m = /^\\ensuremath\b\s*/.exec(s);
+    if (!m) return false;
+    const r = m[0].length;
+    return s[r] === '{' ? matchBrace(s, r) === s.length - 1 : /^\\[a-zA-Z]+$/.test(s.slice(r));
+  }
+  return MATHY_CMD.test(s) || /(?:^|[^\\])(?:\\\\)*[_^]/.test(s);
+}
 
 /** A macro of the document's own used in running text (\\newcommand{\\nObs}{11,672}), or null. */
-export function macroHtml(name, ctx = {}) {
+export function macroHtml(name, ctx = {}, depth = 0, budget = null) {
   const defs = ctx.meta && ctx.meta.textMacros;
   if (!defs || !Object.prototype.hasOwnProperty.call(defs, name)) return null;
   const body = defs[name];
-  if (!body.trim()) return null;
-  if (MATHY.test(body)) return renderMath(body.replace(/\\ensuremath/g, ''), false);
-  const depth = ctx.macroDepth || 0;
-  if (depth > 4) return null;
-  return texToHtml(body, Object.assign({}, ctx, { macroDepth: depth + 1 }));
+  if (!body.trim() || depth > 4) return null;
+  const st = budget || { n: 0, dyn: false };
+  if (++st.n > 256) return null;
+  const made = depth === 0 && ctx.meta && !REF_CITE.test(body) ? genMap(macroOf, ctx.meta) : null;
+  if (made && made.has(body)) return made.get(body);
+  if (isPureMath(body)) {
+    const out = renderMath(body.replace(/\\ensuremath\b/g, ''), false);
+    if (made) made.set(body, out);
+    return out;
+  }
+  const wasDyn = st.dyn; st.dyn = false;
+  const out = texToHtml(body, ctx, depth + 1, st);
+  const dyn = st.dyn; st.dyn = wasDyn || dyn;
+  if (made && !dyn && st.n < 256) made.set(body, out);
+  return out;
 }
 
 export function titleHtml(meta, ctx) {
@@ -276,55 +362,69 @@ export function inputHtml(src, ctx = {}, sub = null) {
   return n ? html : null;
 }
 
+const collator = new Intl.Collator('en', { sensitivity: 'base' });
+
 /** The reference list: entries is [{ key, r }] with r a line of LaTeX text. */
 export function referencesHtml(entries, ctx = {}) {
   const rows = entries.map((e) => {
     const html = texToHtml(e.r, ctx);
     return { key: e.key, html, sort: html.replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, ' ') };
   });
-  rows.sort((a, b) => a.sort.localeCompare(b.sort, 'en', { sensitivity: 'base' }));
+  rows.sort((a, b) => collator.compare(a.sort, b.sort));
   return '<div class="tv-h tv-h1 tv-bib-head">References</div>' +
     rows.map((r) => `<div class="tv-refs-entry" data-bibkey="${esc(r.key)}">${r.html}</div>`).join('');
 }
 
 // ---------------------------------------------------------------- tabular
 
-function parseColSpec(spec) {
+const MAX_COLS = 256;
+const isSpace = (c) => c === ' ' || c === '\n' || c === '\t' || c === '\r';
+const skipWS = (s, i) => { while (i < s.length && isSpace(s[i])) i++; return i; };
+
+function verbEnd(src, p, limit) {
+  if (!src.startsWith('\\verb', p)) return -1;
+  let j = p + 5;
+  if (j < limit && src[j] === '*') j++;
+  else if (j < limit && /[a-zA-Z@]/.test(src[j])) return -1;
+  if (j >= limit || src[j] === '\n' || src[j] === '\r') return -1;
+  const e = src.indexOf(src[j], j + 1), nl = src.indexOf('\n', j + 1);
+  return e < 0 || e >= limit || (nl >= 0 && e > nl) ? -1 : e;
+}
+
+function parseColSpec(spec, depth = 0) {
   const cols = [];
-  for (let i = 0; i < spec.length; i++) {
+  const skipArg = (i, opt) => {
+    const j = skipWS(spec, i + 1);
+    if (spec[j] === '{') return matchBrace(spec, j);
+    return opt && spec[j] === '[' ? spec.indexOf(']', j + 1) : -1;
+  };
+  for (let i = 0; i < spec.length && cols.length < MAX_COLS; i++) {
     const c = spec[i];
-    if (c === '@' || c === '!' || c === '>' || c === '<') {
-      const j = spec.indexOf('{', i);
-      const k = j >= 0 ? matchBrace(spec, j) : -1;
-      if (k >= 0) i = k;
-      continue;
-    }
-    if (c === '*') {
-      const j = spec.indexOf('{', i), k = j >= 0 ? matchBrace(spec, j) : -1;
-      const j2 = k >= 0 ? spec.indexOf('{', k) : -1, k2 = j2 >= 0 ? matchBrace(spec, j2) : -1;
+    if (c === '@' || c === '!' || c === '>' || c === '<') { const k = skipArg(i); if (k >= 0) i = k; }
+    else if (c === '*') {
+      const j = skipWS(spec, i + 1), k = spec[j] === '{' ? matchBrace(spec, j) : -1;
+      const j2 = k >= 0 ? skipWS(spec, k + 1) : -1, k2 = j2 >= 0 && spec[j2] === '{' ? matchBrace(spec, j2) : -1;
       if (k2 < 0) continue;
-      const rep = parseInt(spec.slice(j + 1, k), 10) || 1;
-      const sub = parseColSpec(spec.slice(j2 + 1, k2));
-      for (let r = 0; r < rep; r++) cols.push(...sub);
+      const n = parseInt(spec.slice(j + 1, k), 10);
+      const rep = Number.isFinite(n) ? Math.max(0, Math.min(n, MAX_COLS - cols.length)) : 0;
+      if (rep > 0 && depth < 16) {
+        const sub = parseColSpec(spec.slice(j2 + 1, k2), depth + 1);
+        for (let r = 0; r < rep && sub.length && cols.length < MAX_COLS; r++) cols.push(...sub.slice(0, MAX_COLS - cols.length));
+      }
       i = k2;
-      continue;
-    }
-    if (c === 'l' || c === 'c' || c === 'r') cols.push(c === 'l' ? 'left' : c === 'c' ? 'center' : 'right');
-    else if (c === 'p' || c === 'm' || c === 'b' || c === 'X' || c === 'L') {
-      cols.push('para');
-      if (spec[i + 1] === '{') { const k = matchBrace(spec, i + 1); if (k >= 0) i = k; }
-    } else if (c === 'S' || c === 'D' || c === 'd' || c === 'R') {
+    } else if (c === 'l' || c === 'c' || c === 'r') cols.push(c === 'l' ? 'left' : c === 'c' ? 'center' : 'right');
+    else if (c === 'p' || c === 'm' || c === 'b' || c === 'X' || c === 'L') { cols.push('para'); const k = skipArg(i); if (k >= 0) i = k; }
+    else if (c === 'S' || c === 'D' || c === 'd' || c === 'R') {
       cols.push('right');
-      if (spec[i + 1] === '{' || spec[i + 1] === '[') { const k = spec[i + 1] === '{' ? matchBrace(spec, i + 1) : spec.indexOf(']', i); if (k >= 0) i = k; }
-    } else if (c === 'C') cols.push('center');
+      for (let a = 0, lim = c === 'D' ? 3 : 1; a < lim; a++) { const k = skipArg(i, c !== 'D'); if (k < 0) break; i = k; }
+    } else if (c === 'C') { cols.push('center'); const k = skipArg(i); if (k >= 0) i = k; }
   }
   return cols;
 }
 
-const RULE_RE = /^\\(toprule|midrule|bottomrule|hline|cmidrule|cline|addlinespace|specialrule|noalign|morecmidrules|endhead|endfirsthead|endfoot|endlastfoot)\b\s*(\([^)]*\))?\s*(\[[^\]]*\])?\s*(\{[^{}]*\})?/;
-const RULE_END_RE = /\\(toprule|midrule|bottomrule|hline)\b\s*(?:\[[^\]]*\])?\s*$/;
+const RULE_RE = /^\\(?:(toprule|midrule|bottomrule|addlinespace)\b(?:[ \t]*\[[^\]]*\])?|(hline|morecmidrules|endhead|endfirsthead|endfoot|endlastfoot)\b|(cmidrule)\b(?:[ \t]*(?:\[[^\]]*\]|\([^)]*\))){0,2}(?:\s*\{[^{}]*\})?|(cline|noalign)\b(?:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})?|(specialrule)\b(?:\s*\{[^{}]*\}){0,3})/;
+const RULE_END_RE = /\\(toprule|midrule|bottomrule|hline)\b(?:[ \t]*\[[^\]]*\])?\s*$/;
 const SKIP_RE = /^(?:\s+|%[^\n]*(?:\n|$))+/;      // whitespace and comments between rules
-const isSpace = (c) => c === ' ' || c === '\n' || c === '\t' || c === '\r';
 
 /** The content of a cell: [from, to) without surrounding whitespace, leading comments, or a comment that ends it. */
 function trimCell(src, a, b) {
@@ -334,7 +434,11 @@ function trimCell(src, a, b) {
     while (b > a && isSpace(src[b - 1])) b--;
     let pc = -1;
     for (let p = Math.max(a, src.lastIndexOf('\n', b - 1) + 1); p < b; p++) {
-      if (src[p] === '\\') { p++; continue; }
+      if (src[p] === '\\') {
+        const ve = verbEnd(src, p, b);
+        p = ve >= 0 ? ve : p + 1;
+        continue;
+      }
       if (src[p] === '%') { pc = p; break; }
     }
     if (pc < 0) break;
@@ -355,23 +459,66 @@ function trimCell(src, a, b) {
 // stretch of that copy remembers where it came from: text of the table itself, text an argument brought, or text
 // of the macro. A cell is then edited where its content is written: in the table, or in the argument.
 
+const rowMacroCache = new WeakMap();
+
+function parseRowBody(body, n) {
+  const parts = [];
+  let lit = '';
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '\\') { lit += body.slice(i, i + 2); i++; }
+    else if (body[i] === '#' && body[i + 1] === '#') { lit += '#'; i++; }
+    else if (body[i] === '#' && body[i + 1] >= '1' && body[i + 1] <= '9') {
+      const d = Number(body[++i]);
+      if (d <= n) { if (lit) { parts.push(lit); lit = ''; } parts.push(d); }
+      else lit += '#' + d;
+    } else lit += body[i];
+  }
+  if (lit) parts.push(lit);
+  return parts;
+}
+
+function compileRowMacros(macros) {
+  if (!macros) return null;
+  let c = rowMacroCache.get(macros);
+  if (c !== undefined) return c;
+  const names = Object.keys(macros).sort((a, b) => b.length - a.length);
+  if (!names.length) { rowMacroCache.set(macros, null); return null; }
+  const re = new RegExp('\\\\(' + names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![a-zA-Z@])', 'g');
+  const parts = Object.create(null);
+  for (const n of names) parts[n] = parseRowBody(macros[n].body, macros[n].n);
+  rowMacroCache.set(macros, c = { re, parts });
+  return c;
+}
+
+function inCommentOrVerb(src, ls, pos) {
+  for (let p = ls; p < pos; p++) {
+    if (src[p] === '%') return true;
+    if (src[p] === '\\') {
+      const ve = verbEnd(src, p, src.length);
+      if (ve >= 0) { if (pos <= ve) return true; p = ve; continue; }
+      p++;
+    }
+  }
+  return false;
+}
+
 /** The source with its row macros written out, or null when it calls none. */
 function expandRows(src, macros) {
-  const names = macros ? Object.keys(macros) : [];
-  if (!names.length) return null;
-  const re = new RegExp('\\\\(' + names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![a-zA-Z@])', 'g');
+  const c = compileRowMacros(macros);
+  if (!c) return null;
+  const { re, parts } = c;
+  re.lastIndex = 0;
   const segs = [];
   let text = '', last = 0, calls = 0, m;
   const put = (str, s0, call, arg) => { segs.push({ x0: text.length, x1: text.length + str.length, s0, call, arg }); text += str; };
   while ((m = re.exec(src))) {
-    const ls = src.lastIndexOf('\n', m.index) + 1;
-    if (/(^|[^\\])%/.test(src.slice(ls, m.index))) continue;             // in a comment
+    let bs = 0;
+    while (m.index - 1 - bs >= 0 && src[m.index - 1 - bs] === '\\') bs++;
+    if ((bs & 1) || inCommentOrVerb(src, src.lastIndexOf('\n', m.index) + 1, m.index)) continue;
     const mac = macros[m[1]], args = [];
     let q = m.index + m[0].length;
     for (let k = 0; k < mac.n; k++) {
-      let a = q;
-      while (a < src.length && /\s/.test(src[a])) a++;
-      const e = src[a] === '{' ? matchBrace(src, a) : -1;
+      const a = skipWS(src, q), e = src[a] === '{' ? matchBrace(src, a) : -1;
       if (e < 0) break;
       args.push({ from: a + 1, to: e });
       q = e + 1;
@@ -379,11 +526,10 @@ function expandRows(src, macros) {
     if (args.length < mac.n) continue;                                   // not a call the table can read: left as it is
     const call = { name: m[1], n: mac.n, from: m.index, to: q };
     put(src.slice(last, m.index), last);
-    mac.body.split(/#(\d)/).forEach((piece, i) => {
-      if (i % 2 === 0) { if (piece) put(piece, -1, call); return; }
-      const a = args[Number(piece) - 1];
-      if (a) put(src.slice(a.from, a.to), a.from, call, Number(piece));
-    });
+    for (const piece of parts[m[1]]) {
+      if (typeof piece === 'string') put(piece, -1, call);
+      else if (args[piece - 1]) put(src.slice(args[piece - 1].from, args[piece - 1].to), args[piece - 1].from, call, piece);
+    }
     last = q;
     re.lastIndex = q;
     calls++;
@@ -394,19 +540,35 @@ function expandRows(src, macros) {
 }
 
 /** Where [a, b) of the written-out copy stands in the source: { from, to, own } or null when it is nowhere a cell could be edited. */
-function sourceOf(x, a, b) {
-  const plain = [], args = [];
+function sourceOf(x, a, b, raw) {
+  const plain = [], args = [], calls = new Set();
+  let inMacroLit = false;
   for (const g of x.segs) {
-    if (a === b ? (g.x0 > a || g.x1 < a) : (g.x1 <= a || g.x0 >= b)) continue;
-    if (g.s0 < 0) { if (a === b && g.x0 < a && a < g.x1) return null; continue; }      // text of the macro
+    if (a === b) {
+      if (g.x0 > a || g.x1 < a) continue;
+      if (g.s0 < 0) { if (g.x0 < a && a < g.x1) inMacroLit = true; continue; }
+    } else {
+      if (g.arg && g.x0 === g.x1 ? (g.x0 < a || g.x0 > b) : (g.x1 <= a || g.x0 >= b)) continue;
+      if (g.s0 < 0) { if (g.call) calls.add(g.call); continue; }
+    }
     (g.arg ? args : plain).push(g);
   }
   if (args.length) {
     // one argument, however often the macro uses it in the cell (\taskbox{#1}\label{guide:#1}); nothing of the table's own beside it
     const g = args[0];
-    if (args.some((o) => o.call !== g.call || o.arg !== g.arg) || (a !== b && plain.some((o) => o.x1 > a && o.x0 < b && o.x1 > o.x0))) return null;
+    if (args.some((o) => o.call !== g.call || o.arg !== g.arg)) return null;
+    if (a !== b && (plain.some((o) => o.x1 > a && o.x0 < b && o.x1 > o.x0) || (calls.size && (calls.size > 1 || !calls.has(g.call))))) return null;
     return { from: g.s0 + Math.max(a, g.x0) - g.x0, to: g.s0 + Math.min(b, g.x1) - g.x0, own: false };
   }
+  if (a === b && raw) {
+    const rArgs = x.segs.filter((g) => g.arg && g.x0 >= raw.from && g.x1 <= raw.to);
+    if (rArgs.length) {
+      const g = rArgs[0];
+      if (rArgs.some((o) => o.call !== g.call || o.arg !== g.arg)) return null;
+      return { from: g.s0, to: g.s0 + (g.x1 - g.x0), own: false };
+    }
+  }
+  if (inMacroLit) return null;
   const g = plain.find((o) => o.x0 <= a && b <= o.x1);
   return g ? { from: g.s0 + a - g.x0, to: g.s0 + b - g.x0, own: true } : null;
 }
@@ -420,11 +582,12 @@ function sourceOf(x, a, b) {
 export function tabularModel(src, macros) {
   const x = expandRows(src, macros);
   if (!x) return modelOf(src);
-  const model = modelOf(x.text);
+  const model = modelOf(x.text, true);
   if (!model) return null;
   for (const row of model.rows) {
     for (const c of row.cells) {
-      const at = sourceOf(x, c.from, c.to);
+      const at = sourceOf(x, c.from, c.to, c._raw);
+      delete c._raw;
       if (!at || !at.own) c.tex = x.text.slice(c.from, c.to);
       if (at && !at.own) {          // the argument without the space around it
         while (at.from < at.to && /\s/.test(src[at.from])) at.from++;
@@ -443,22 +606,35 @@ export function tabularModel(src, macros) {
   return model;
 }
 
-function modelOf(src) {
-  const m = /^\\begin\{([a-zA-Z*]+)\}/.exec(src);
+function scanMath(src, p, end, close) {
+  const dbl = !close && src[p + 1] === '$';
+  for (let q = p + (close || dbl ? 2 : 1); q < end; q++) {
+    if (src[q] === '%') { const nl = src.indexOf('\n', q); if (nl < 0 || nl >= end) return -1; q = nl; }
+    else if (src[q] === '\\') { if (close && src[q + 1] === close) return q + 1; q++; }
+    else if (!close && src[q] === '$' && (!dbl || src[q + 1] === '$')) return q + (dbl ? 1 : 0);
+  }
+  return -1;
+}
+
+function modelOf(src, keepRaw = false) {
+  const m = /^\\begin\s*\{([a-zA-Z*]+)\}/.exec(src);
   if (!m) return null;
   let i = m[0].length;
   const end = src.lastIndexOf('\\end{' + m[1] + '}');
   if (end < 0) return null;
+  const skip = (pos) => { const sk = SKIP_RE.exec(src.slice(pos, end)); return pos + (sk ? sk[0].length : 0); };
   if (m[1] === 'tabular*' || m[1] === 'tabularx' || m[1] === 'tabulary') {
-    const k = src[i] === '{' ? matchBrace(src, i) : -1;
+    const j = skip(i), k = src[j] === '{' ? matchBrace(src, j, end) : -1;
     if (k >= 0) i = k + 1;
   }
-  if (src[i] === '[') { const k = src.indexOf(']', i); if (k >= 0) i = k + 1; }
+  let j = skip(i);
+  if (src[j] === '[') { const k = src.indexOf(']', j); if (k >= 0 && k < end) i = k + 1; }
   let spec = '';
-  if (src[i] === '{') {
-    const k = matchBrace(src, i);
+  j = skip(i);
+  if (src[j] === '{') {
+    const k = matchBrace(src, j, end);
     if (k < 0) return null;
-    spec = src.slice(i + 1, k);
+    spec = src.slice(j + 1, k);
     i = k + 1;
   }
   const cols = parseColSpec(spec);
@@ -474,7 +650,7 @@ function modelOf(src) {
         cur.cells.push({ from: cellFrom, to: p });
         let q = p + 2;
         if (src[q] === '*') q++;
-        const o = /^[ \t]*\[[^\]\n]*\]/.exec(src.slice(q, q + 30));
+        const o = /^[ \t]*\[[^\]\n]*\]/.exec(src.slice(q, Math.min(end, q + 30)));
         if (o) q += o[0].length;
         cur.end = q;
         raw.push(cur);
@@ -482,12 +658,18 @@ function modelOf(src) {
         cellFrom = q; p = q - 1;
         continue;
       }
+      const ve = verbEnd(src, p, end);
+      if (ve >= 0) { p = ve; continue; }
+      if (src[p + 1] === '(' || src[p + 1] === '[') {
+        const e = scanMath(src, p, end, src[p + 1] === '(' ? ')' : ']');
+        if (e >= 0) { p = e; continue; }
+      }
       p++;
       continue;
     }
     if (c === '{') depth++;
-    else if (c === '}') depth--;
-    else if (c === '$') { const e = src.indexOf('$', p + 1); if (e > 0 && e < end) p = e; }
+    else if (c === '}') { if (depth > 0) depth--; }
+    else if (c === '$') { const e = scanMath(src, p, end); if (e >= 0) p = e; }
     else if (c === '&' && depth === 0) { cur.cells.push({ from: cellFrom, to: p }); cellFrom = p + 1; }
   }
   cur.cells.push({ from: cellFrom, to: end });
@@ -506,9 +688,9 @@ function modelOf(src) {
       const q = at + (sk ? sk[0].length : 0);
       const mm = RULE_RE.exec(src.slice(q, stop));
       if (!mm) break;
-      const name = mm[1];
+      const name = mm[1] || mm[2] || mm[3] || mm[4] || mm[5];
       if (name === 'toprule' || name === 'bottomrule') rule = 'heavy';
-      else if (name === 'midrule' || name === 'hline') rule = rule === 'heavy' ? 'heavy' : 'light';
+      else if (name === 'midrule' || name === 'hline' || name === 'specialrule') rule = rule === 'heavy' ? 'heavy' : 'light';
       else if ((name === 'cmidrule' || name === 'cline') && !rule) rule = 'partial';
       at = q + mm[0].length;
     }
@@ -516,25 +698,33 @@ function modelOf(src) {
     // A rule after the last cell of a row that does not end in \\ (the last row, written "…text\bottomrule") is that
     // row's bottom edge. Left in the cell, it is drawn nowhere and stands in the text of the cell when it is edited.
     let under = null;
-    for (const last = r.cells[r.cells.length - 1]; ;) {
-      const mm = RULE_END_RE.exec(src.slice(last.from, last.to));
-      if (!mm || !src.slice(last.from, last.from + mm.index).trim()) break;      // a row of nothing but rules is read above
-      under = mm[1] === 'toprule' || mm[1] === 'bottomrule' || under === 'heavy' ? 'heavy' : 'light';
-      last.to = last.from + mm.index;
+    if (r.end == null) {
+      for (const last = r.cells[r.cells.length - 1]; ;) {
+        const [ta, tb] = trimCell(src, last.from, last.to);
+        if (ta >= tb) break;
+        const mm = RULE_END_RE.exec(src.slice(ta, tb));
+        if (!mm || !src.slice(ta, ta + mm.index).trim()) break;      // a row of nothing but rules is read above
+        let bs = 0;
+        while (ta + mm.index - 1 - bs >= ta && src[ta + mm.index - 1 - bs] === '\\') bs++;
+        if (bs & 1) break;
+        under = mm[1] === 'toprule' || mm[1] === 'bottomrule' || under === 'heavy' ? 'heavy' : 'light';
+        last.to = ta + mm.index;
+      }
     }
     const cells = [];
     let ci = 0, any = false;
     for (let idx = 0; idx < r.cells.length; idx++) {
       const c = r.cells[idx];
       let [a, b] = trimCell(src, c.from, c.to);
-      let span = 1, align = cols[ci] || 'left';
+      let span = 1, align = cols[ci] || 'left', rawRange = c;
       const mc = /^\\multicolumn\s*\{(\d+)\}\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}\s*\{/.exec(src.slice(a, b));
       if (mc) {
         span = parseInt(mc[1], 10) || 1;
         const al = parseColSpec(mc[2])[0];
         if (al) align = al;
         const open = a + mc[0].length - 1, k = matchBrace(src, open, b);
-        [a, b] = trimCell(src, open + 1, k >= 0 ? k : b);
+        rawRange = { from: open + 1, to: k >= 0 ? k : b };
+        [a, b] = trimCell(src, rawRange.from, rawRange.to);
       }
       if (a < b) any = true;
       else if (!mc) {
@@ -545,7 +735,9 @@ function modelOf(src) {
         a = b = !sameLine && /[\n%]/.test(gap) ? c.to : c.from + (gap[0] === ' ' ? 1 : 0);
       }
       const para = align === 'para';
-      cells.push({ from: a, to: b, span, align: para ? 'left' : align, para });
+      const cell = { from: a, to: b, span, align: para ? 'left' : align, para };
+      if (keepRaw) cell._raw = rawRange;
+      cells.push(cell);
       ci += span;
     }
     if (!any && cells.length === 1) { if (rule) pending = rule; continue; }   // nothing but rules

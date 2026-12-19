@@ -24,7 +24,12 @@ const project = createRequire(import.meta.url)('../lib/project.js');
 const documentText = fs.readFileSync(texFile, 'utf8').replace(/\r\n/g, '\n');
 const external = await project.gatherExternal(texFile, documentText);
 
-const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.html': 'text/html' };
+const MIME = {
+  '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+  '.html': 'text/html',
+};
 const server = http.createServer((req, res) => {
   const url = decodeURIComponent(req.url.split('?')[0]);
   let file;
@@ -66,7 +71,7 @@ window.__remote = (from, to, insert) => { const h = window.__host; h.text = h.te
   if (url.startsWith('/media/')) file = path.join(root, url);
   else if (url.startsWith('/doc/')) file = path.join(texDir, url.slice(5));
   if (!file || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.statusCode = 404; res.end('nope'); return; }
-  res.setHeader('content-type', MIME[path.extname(file)] || 'application/octet-stream');
+  res.setHeader('content-type', MIME[path.extname(file).toLowerCase()] || 'application/octet-stream');
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));

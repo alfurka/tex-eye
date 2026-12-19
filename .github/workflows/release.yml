@@ -21,7 +21,9 @@ jobs:
       - run: npm test
       - run: npm run package
       - name: Release notes from this version's section of CHANGELOG.md
-        run: awk -v v="${GITHUB_REF_NAME#v}" -f scripts/release-notes.awk CHANGELOG.md > release-notes.md
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" -f scripts/release-notes.awk CHANGELOG.md > release-notes.md
+          test -s release-notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

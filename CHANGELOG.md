@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.0
+
+- **Diff engine & Changes UI**: fixed windowed diffing on >80 KB documents (`snapLineEnd` no longer
+  scans to EOF), prevented `wholeWords()` from drifting across dropped whitespace diffs, made
+  `canonicalize()` idempotent, made `settle()` linear-time, cached `baseStr`/`changedLines`/`removedHtml`,
+  fixed multi-line `%` comments and trailing backslashes in removed fragments, fixed `colorsw`
+  brace diffs, fixed `changesInRange` boundary overlap on margin bar clicks, moved Revert hover
+  state per-view so `tipHovered` can't stick, stopped hover from clobbering pinned popovers, and
+  resolved `gotoChange` groups after revealing `tv-mod` widgets.
+- **Editor & Webview performance / UX**: prevented `decoField` from rebuilding the entire document
+  on hover/scroll/unrelated effects or same-touch cursor moves; staged `parseField` so `.aux`/`.bib`
+  and asset updates avoid full rescans; switched `lines.js` to a single `O(N + C)` diff cursor and
+  scaled dual line-number gutter widths with `texEye.fontSize`; fixed `onReject` retry spin loop,
+  window focus stealing from Find / table cell editors, math/diff tooltips rendering behind the
+  Find panel, `tableCache`/`refsCache` invalidation, editable table conflict checks & focus loss,
+  non-empty selection source reveal, theorem optional-arg math glue, `citeText` double-escaping,
+  and completion whitespace/escaped-backslash/stale-external handling.
+- **LaTeX scanner, numbering, renderer & color**: fixed `\the<counter>` corrupting `\textbf`/`\theta`,
+  backslash-parity `%` comments (`\\%`), nested `$` inside `\text{...}`, `\tag{...}` in single-row
+  and braced displays, `\input` prototype/duplicate-include safety, `\appendix`/`\numberwithin`/
+  `\counterwithin*`/`\subcaption`/`\captionof`/`eqnarray`/`splitRows`/`softBreaks` edge cases,
+  shared KaTeX `macros` isolation from `\gdef`, bounded LRU math cache, exponential macro expansion
+  & `*{rep}` DoS caps, tabular row-macro escapes/empty first cells/`\verb`, and `color.js`
+  non-finite/clamping/negative-HSB fixes.
+- **Extension host, project/build/git, figures & TikZ**: fixed `.git` watcher disposal race,
+  HTML/CSP `<script>` escaping & CSPRNG nonce, `openRelative` path containment, `buildOnSave`
+  active-editor check, `toggleChanges` double refresh, multi-root `workspaceDir`, payload
+  validation, and redundant `findRoot` calls; replaced BibTeX regex scanning with a single-pass
+  brace/quote-aware parser (`@string`/`#`/`()`/comments) and added `mtime`/`size` caching; fixed
+  `lib/build.js` `%OUTDIR%/../aux` expansion & BOM magic comments and `lib/git.js` `LC_MESSAGES=C`
+  / missing-dir / `validRef` handling; fixed `FigureWidget` in-flight invalidation races, per-figure
+  keys, `pdf.js` canvas caps & cleanup, and TikZ cold-start timeout / worker cleanup / transient
+  error caching.
+
 ## 0.7.1
 
 - Fixed inline git diff highlighting jumping between repeated words or phrases while typing

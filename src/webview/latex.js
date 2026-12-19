@@ -11,6 +11,9 @@ const VERB_ENVS = new Set([
   'verbatim', 'verbatim*', 'lstlisting', 'minted', 'tikzpicture', 'comment', 'filecontents',
   'filecontents*', 'algorithm', 'algorithmic', 'algorithm2e', 'Verbatim',
 ]);
+const RAW_VERB_ENVS = new Set([
+  'verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minted', 'comment', 'filecontents', 'filecontents*',
+]);
 const TABLE_ENVS = new Set(['tabular', 'tabular*', 'tabularx', 'longtable', 'tabulary']);
 export const LIST_ENVS = new Set(['itemize', 'enumerate', 'description']);
 const DEFAULT_THEOREMS = {
@@ -104,12 +107,60 @@ const ACCENT_LET = { c: '\u0327', v: '\u030C', H: '\u030B', k: '\u0328', u: '\u0
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 64;
 
+const isEscaped = (text, pos) => { let p = pos - 1; while (p >= 0 && text.charCodeAt(p) === 92) p--; return ((pos - 1 - p) & 1) === 1; };
+
+function inLineComment(text, pos) {
+  for (let p = text.lastIndexOf('\n', pos - 1) + 1; p < pos; p++) {
+    const c = text.charCodeAt(p);
+    if (c === 92) p++;
+    else if (c === 37) return true;
+  }
+  return false;
+}
+
+function isBlankLineAfter(text, j, limit) {
+  for (let k = j + 1; k < limit; k++) {
+    const c = text.charCodeAt(k);
+    if (c !== 32 && c !== 9 && c !== 13) return c === 10;
+  }
+  return false;
+}
+
+/** End index (inclusive) of \verb<d>...<d> or a raw verbatim env starting at text[j], or -1. */
+function skipVerb(text, j, limit) {
+  const c1 = text.charCodeAt(j + 1);
+  if (c1 === 118 && text.startsWith('verb', j + 1)) {
+    let p = j + 5;
+    if (isLetter(text.charCodeAt(p))) return -1;
+    if (text.charCodeAt(p) === 42) p++;
+    if (p >= limit) return -1;
+    const e = text.indexOf(text[p], p + 1), nl = text.indexOf('\n', p);
+    return e >= 0 && e < limit && (nl < 0 || e < nl) ? e : -1;
+  }
+  if (c1 === 98 && text.startsWith('begin{', j + 1)) {
+    const rb = text.indexOf('}', j + 7);
+    if (rb <= j + 7 || rb >= limit) return -1;
+    const env = text.slice(j + 7, rb).trim();
+    if (!RAW_VERB_ENVS.has(env)) return -1;
+    const close = '\\end{' + env + '}', e = text.indexOf(close, rb + 1);
+    return e >= 0 && e + close.length <= limit ? e + close.length - 1 : limit - 1;
+  }
+  return -1;
+}
+
 /** Index of the brace matching text[i] === '{', or -1. */
 export function matchBrace(text, i, limit = text.length) {
   let depth = 0;
   for (let j = i; j < limit; j++) {
     const c = text.charCodeAt(j);
-    if (c === 92) { j++; continue; }                    // backslash escapes next char
+    if (c === 92) {
+      const c1 = text.charCodeAt(j + 1);
+      if (c1 === 118 || c1 === 98) {
+        const sv = skipVerb(text, j, limit);
+        if (sv >= 0) { j = sv; continue; }
+      }
+      j++; continue;
+    }
     if (c === 37) {                                     // % comment
       const nl = text.indexOf('\n', j);
       if (nl < 0 || nl >= limit) return -1;
@@ -126,21 +177,31 @@ export function matchBracket(text, i, limit = text.length) {
   let depth = 0;
   for (let j = i + 1; j < limit; j++) {
     const c = text.charCodeAt(j);
-    if (c === 92) { j++; continue; }
+    if (c === 92) {
+      const c1 = text.charCodeAt(j + 1);
+      if (c1 !== 10 && c1 !== 13) j++;
+      continue;
+    }
+    if (c === 37) {
+      const nl = text.indexOf('\n', j);
+      if (nl < 0 || nl >= limit) return -1;
+      j = nl - 1; continue;
+    }
     if (c === 123) depth++;
     else if (c === 125) { if (depth === 0) return -1; depth--; }
     else if (c === 93 && depth === 0) return j;
-    else if (c === 10 && text.charCodeAt(j + 1) === 10) return -1;
+    else if (c === 10 && isBlankLineAfter(text, j, limit)) return -1;
   }
   return -1;
 }
 
 function skipSpace(text, i) {
-  // spaces/tabs and at most one newline
+  // spaces/tabs and at most one newline (LF or CRLF)
   let nl = 0;
   for (; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 32 || c === 9) continue;
+    if (c === 13 && nl === 0 && text.charCodeAt(i + 1) === 10) continue;
     if (c === 10 && nl === 0) { nl++; continue; }
     break;
   }
@@ -161,8 +222,14 @@ function readOpt(text, i) {
   return k < 0 ? null : { from: j, to: k + 1 };
 }
 
+const COMMENT_LINE_RE = /((?:^|[^\\])(?:\\\\)*)%.*$/gm;
+const SEP_COMMENT_RE = /^[\s=\-%*~#_+.]*$/;
+const BARE_CS_RE = /\\[a-zA-Z@]+/y;
+const BARE_MACRO_RE = /\s*\\[a-zA-Z@]+/y;
+const DEF_HEAD_RE = /\s*(\\[a-zA-Z@]+)\s*((?:#\d)*)\s*\{/y;
+
 function stripComments(s) {
-  return s.replace(/(^|[^\\])%.*$/gm, '$1');
+  return s.replace(COMMENT_LINE_RE, '$1');
 }
 
 /** \definecolor{name}{model}{values} or \colorlet{name}{color}, its arguments starting at text[i]: kept in meta.colors. */
@@ -181,18 +248,24 @@ function readColorDef(text, name, i, meta) {
     end = v;
     c = v && findColor(arg(v), arg(b), meta);
   }
-  if (c) meta.colors[arg(a).trim()] = c;
+  const key = arg(a).trim();
+  if (c && (name !== 'providecolor' || !has(meta.colors, key))) meta.colors[key] = c;
   return end;
 }
 
 /** Where the group or environment that text[i] is in ends: what a \color{…} written at i reaches. */
 function scopeEnd(text, i) {
+  const limit = text.length;
   let depth = 0, env = 0;
-  for (let j = i; j < text.length; j++) {
+  for (let j = i; j < limit; j++) {
     const c = text.charCodeAt(j);
     if (c === 92) {
-      if (text.startsWith('begin{', j + 1)) env++;
-      else if (text.startsWith('end{', j + 1) && env-- === 0) return j;
+      const c1 = text.charCodeAt(j + 1);
+      if (c1 === 118 || c1 === 98) {
+        const sv = skipVerb(text, j, limit);
+        if (sv >= 0) { j = sv; continue; }
+        if (c1 === 98 && text.startsWith('begin{', j + 1)) env++;
+      } else if (c1 === 101 && text.startsWith('end{', j + 1) && env-- === 0) return j;
       j++;
     } else if (c === 37) {
       const nl = text.indexOf('\n', j);
@@ -201,7 +274,7 @@ function scopeEnd(text, i) {
     } else if (c === 123) depth++;
     else if (c === 125 && depth-- === 0) return j;
   }
-  return text.length;
+  return limit;
 }
 
 // Font switches, and the command each one stands for: {\bfseries x} is \textbf{x}.
@@ -221,16 +294,20 @@ const WRAP_TEXT = new Set(['style', 'colorsw', 'sym', 'math', 'ref', 'cite', 'ur
  */
 function wrapStyle(body, meta) {
   // a font switch is read as the command it stands for, up to the end of its group
-  const sw = scan(body, { fragment: true, meta }).tokens.filter((t) => t.type === 'cs' && has(FONT_SW, t.name));
-  for (const t of sw.reverse()) {
-    const e = scopeEnd(body, t.to);
-    body = `${body.slice(0, t.from)}\\${FONT_SW[t.name]}{${body.slice(skipSpace(body, t.to), e)}}${body.slice(e)}`;
+  let tokens = scan(body, { fragment: true, meta }).tokens;
+  const sw = tokens.filter((t) => t.type === 'cs' && has(FONT_SW, t.name));
+  if (sw.length) {
+    for (const t of sw.reverse()) {
+      const e = scopeEnd(body, t.to);
+      body = `${body.slice(0, t.from)}\\${FONT_SW[t.name]}{${body.slice(skipSpace(body, t.to), e)}}${body.slice(e)}`;
+    }
+    tokens = scan(body, { fragment: true, meta }).tokens;
   }
   const at = body.indexOf('#1'), st = {}, font = [];
   // The body can be drawn when it is text and styles around an argument used once. One that
   // builds a table row, a box or a picture is left alone: \multicolumn{2}{l}{#1} \\.
-  let text = body.indexOf('#1', at + 2) < 0 && !/(^|[^\\])&/.test(body);
-  for (const t of scan(body, { fragment: true, meta }).tokens) {
+  let text = body.indexOf('#1', at + 2) < 0 && !/((?:^|[^\\])(?:\\\\)*)&/.test(body);
+  for (const t of tokens) {
     if (t.type === 'style' && t.inner.from <= at && at < t.inner.to) {
       if (t.color) st.color = t.color;
       if (t.bg) st.bg = t.bg;
@@ -253,16 +330,28 @@ function composeAccent(base, mark) {
 // Packages a picture may need that the TikZ engine carries (media/tikz/tex_files). pgfplots is handled apart.
 const TIKZ_PACKAGES = new Set(['amsmath', 'amssymb', 'amsfonts', 'tikz-cd', 'tikz-3dplot', 'hf-tikz']);
 
-/** Whether a macro's body ends a cell or a row of a table: an & or a \\ of its own, outside groups and math. */
+/** Whether a macro's body ends a cell or a row of a table: an & or a \\ of its own, outside groups, envs and math. */
 function writesCells(body) {
-  let depth = 0;
+  let depth = 0, env = 0;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (c === '\\') { if (body[i + 1] === '\\' && depth === 0) return true; i++; }
-    else if (c === '{') depth++;
-    else if (c === '}') depth--;
-    else if (c === '$') { const e = body.indexOf('$', i + 1); if (e < 0) return false; i = e; }
-    else if (c === '&' && depth === 0) return true;
+    if (c === '\\') {
+      if (body.startsWith('\\begin{', i)) env++;
+      else if (body.startsWith('\\end{', i) && env > 0) env--;
+      else if (body[i + 1] === '\\' && depth === 0 && env === 0) return true;
+      i++;
+    } else if (c === '{') depth++;
+    else if (c === '}') { if (depth > 0) depth--; }
+    else if (c === '$') {
+      const dbl = body[i + 1] === '$';
+      let j = i + (dbl ? 2 : 1), found = -1;
+      for (; j < body.length; j++) {
+        if (body[j] === '\\') { j++; continue; }
+        if (body[j] === '$' && (!dbl || body[j + 1] === '$')) { found = dbl ? j + 1 : j; break; }
+      }
+      if (found < 0) return false;
+      i = found;
+    } else if (c === '&' && depth === 0 && env === 0) return true;
   }
   return false;
 }
@@ -272,21 +361,30 @@ export function parsePreamble(src) {
   const text = stripComments(src);
   const meta = {
     defs: [], theorems: {}, title: null, author: null, date: undefined,
-    numberWithin: {}, graphicsPaths: [], bibFiles: [], crefNames: {}, the: {}, counters: {},
+    numberWithin: {}, resetWithin: {}, graphicsPaths: [], bibFiles: [], crefNames: {}, the: {}, counters: {},
     textMacros: {}, wrapMacros: {}, colors: {}, svgnames: /\bsvgnames\b/.test(text), hlColor: null,
     rowMacros: {},               // macros that write cells and rows of a table: name -> { n, body }
   };
   const tikzSetup = [], tikzPlots = [];      // what a TikZ picture needs of the preamble; pgfplots apart, it is slow to load
+  const tikzPkgs = new Set();
+  const defNames = new Set();
   const wraps = {};            // wrapping macros and their bodies
+  const clearMacro = (key) => {
+    delete meta.textMacros[key];
+    delete meta.wrapMacros[key];
+    delete wraps[key];
+    delete meta.rowMacros[key];
+  };
   let style = 'plain';
-  const re = /\\([a-zA-Z]+)(\*?)/g;
+  const re = /\\([a-zA-Z]+)(?![a-zA-Z@])(\*?)/g;
   let m;
   while ((m = re.exec(text))) {
     const name = m[1], star = m[2], at = m.index, after = re.lastIndex;
+    if (isEscaped(text, at)) continue;
     if (name === 'newcommand' || name === 'renewcommand' || name === 'providecommand') {
       let i = skipSpace(text, after), macro;
       if (text[i] === '{') { const k = matchBrace(text, i); if (k < 0) continue; macro = text.slice(i + 1, k).trim(); i = k + 1; }
-      else { const mm = /^\\[a-zA-Z@]+/.exec(text.slice(i)); if (!mm) continue; macro = mm[0]; i += mm[0].length; }
+      else { BARE_CS_RE.lastIndex = i; const mm = BARE_CS_RE.exec(text); if (!mm) continue; macro = mm[0]; i = BARE_CS_RE.lastIndex; }
       const argsAt = i;
       let nargs = 0, dflt = null;
       let o = readOpt(text, i);
@@ -294,61 +392,83 @@ export function parsePreamble(src) {
       const b = readReq(text, i);
       if (!b) continue;
       let body = text.slice(b.from + 1, b.to - 1);
-      if (/^\\the[a-zA-Z]+$/.test(macro) && nargs === 0) meta.the[macro.slice(4)] = body; // \renewcommand{\thetable}{A\arabic{table}}
-      // macros of the document's own that show up in running text: \newcommand{\nObs}{11,672}, \newcommand{\edit}[1]{\textcolor{blue}{#1}}
-      if (/^\\[a-zA-Z]+$/.test(macro) && !has(RAW_ARGS, macro.slice(1))) {
-        if (nargs === 0 && dflt === null) meta.textMacros[macro.slice(1)] = body;
-        else if (nargs === 1 && dflt === null && body.includes('#1')) { meta.wrapMacros[macro.slice(1)] = {}; wraps[macro.slice(1)] = body; }
+      const isProv = name === 'providecommand';
+      if (!(isProv && defNames.has(macro))) {
+        const key = macro.slice(1);
+        clearMacro(key);
+        if (/^\\the[a-zA-Z]+$/.test(macro)) {
+          if (nargs === 0) meta.the[macro.slice(4)] = body; // \renewcommand{\thetable}{A\arabic{table}}
+          else delete meta.the[macro.slice(4)];
+        }
+        // macros of the document's own that show up in running text: \newcommand{\nObs}{11,672}, \newcommand{\edit}[1]{\textcolor{blue}{#1}}
+        if (/^\\[a-zA-Z]+$/.test(macro) && !has(RAW_ARGS, key)) {
+          if (nargs === 0 && dflt === null) meta.textMacros[key] = body;
+          else if (nargs === 1 && dflt === null && body.includes('#1')) { meta.wrapMacros[key] = {}; wraps[key] = body; }
+        }
+        // \newcommand{\trow}[3]{#1 & #2 & #3 \\}: in a table, a call of it is a row
+        if (/^\\[a-zA-Z@]+$/.test(macro) && dflt === null && writesCells(body)) meta.rowMacros[key] = { n: nargs, body };
+        if (dflt !== null) {
+          // KaTeX has no optional arguments: bake the default in.
+          body = body.replace(/(#+)([1-9])/g, (tok, hashes, d, offset, str) => {
+            if (hashes.length > 1 || isEscaped(str, offset)) return tok;
+            return d === '1' ? dflt : '#' + (d - 1);
+          });
+          nargs = Math.max(0, nargs - 1);
+        }
+        meta.defs.push({ name: macro, tex: `{${macro}}${nargs > 0 ? `[${nargs}]` : ''}{${body}}` });
+        defNames.add(macro);
       }
-      // \newcommand{\trow}[3]{#1 & #2 & #3 \\}: in a table, a call of it is a row
-      if (/^\\[a-zA-Z@]+$/.test(macro) && dflt === null && writesCells(body)) meta.rowMacros[macro.slice(1)] = { n: nargs, body };
-      if (dflt !== null) {
-        // KaTeX has no optional arguments: bake the default in.
-        body = body.replace(/#(\d)/g, (_, d) => (d === '1' ? dflt : '#' + (d - 1)));
-        nargs -= 1;
-      }
-      meta.defs.push({ name: macro, tex: `{${macro}}${nargs > 0 ? `[${nargs}]` : ''}{${body}}` });
       re.lastIndex = b.to;
       // The engine's format is not the document's: \renewcommand{\headrulewidth} fails there without fancyhdr, and a
       // \newcommand of a name it happens to have fails too. Either way the definition is the document's, so make it hold.
-      tikzSetup.push(name === 'providecommand' || !/^\\[a-zA-Z@]+$/.test(macro) ? text.slice(at, b.to)
+      tikzSetup.push(isProv || !/^\\[a-zA-Z@]+$/.test(macro) ? text.slice(at, b.to)
         : `\\providecommand{${macro}}{}\\renewcommand${star}{${macro}}${text.slice(argsAt, b.to)}`);
     } else if (name === 'def') {
-      const mm = /^\s*(\\[a-zA-Z@]+)\s*((?:#\d)*)\s*\{/.exec(text.slice(after));
+      DEF_HEAD_RE.lastIndex = after;
+      const mm = DEF_HEAD_RE.exec(text);
       if (!mm) continue;
-      const bi = after + mm[0].length - 1, k = matchBrace(text, bi);
+      const bi = DEF_HEAD_RE.lastIndex - 1, k = matchBrace(text, bi);
       if (k < 0) continue;
       const nargs = mm[2].length / 2;
+      clearMacro(mm[1].slice(1));
       meta.defs.push({ name: mm[1], tex: `{${mm[1]}}${nargs ? `[${nargs}]` : ''}{${text.slice(bi + 1, k)}}` });
+      defNames.add(mm[1]);
       tikzSetup.push(text.slice(at, k + 1));
       re.lastIndex = k + 1;
     } else if (name === 'DeclareMathOperator') {
       const a = readReq(text, after), b = a && readReq(text, a.to);
       if (!b) continue;
       const macro = text.slice(a.from + 1, a.to - 1).trim();
+      clearMacro(macro.slice(1));
       meta.defs.push({ name: macro, tex: `{${macro}}{\\operatorname${star}{${text.slice(b.from + 1, b.to - 1)}}}` });
+      defNames.add(macro);
       if (/^\\[a-zA-Z@]+$/.test(macro)) tikzSetup.push(`\\providecommand{${macro}}{}\\renewcommand{${macro}}{\\mathop{\\mathrm{${text.slice(b.from + 1, b.to - 1)}}}${star ? '' : '\\nolimits'}}`);
       re.lastIndex = b.to;
     } else if (name === 'DeclarePairedDelimiter') {
       const a = readReq(text, after), l = a && readReq(text, a.to), r = l && readReq(text, l.to);
       if (!r) continue;
       const macro = text.slice(a.from + 1, a.to - 1).trim();
+      clearMacro(macro.slice(1));
       meta.defs.push({ name: macro, tex: `{${macro}}[1]{\\left${text.slice(l.from + 1, l.to - 1)} #1 \\right${text.slice(r.from + 1, r.to - 1)}}` });
+      defNames.add(macro);
       re.lastIndex = r.to;
     } else if (name === 'setcounter') {
       const a = readReq(text, after), b = a && readReq(text, a.to);
       const v = b ? parseInt(text.slice(b.from + 1, b.to - 1), 10) : NaN;
       if (!Number.isNaN(v)) meta.counters[text.slice(a.from + 1, a.to - 1).trim()] = v;
-    } else if (name === 'newenvironment') {
+    } else if (name === 'newenvironment' || name === 'renewenvironment') {
       // \newenvironment{named}[1]{\renewcommand\theinner{#1}\inner}{\endinner}: a theorem numbered by hand
-      const a = readReq(text, after), o = a && readOpt(text, a.to), b = o && readReq(text, o.to);
+      const a = readReq(text, after), o1 = a && readOpt(text, a.to), o2 = o1 && readOpt(text, o1.to);
+      const b = a && readReq(text, o2 ? o2.to : o1 ? o1.to : a.to), e = b && readReq(text, b.to);
       if (!b) continue;
-      const code = text.slice(b.from + 1, b.to - 1);
-      const mm = /\\renewcommand\*?\s*\{?\s*\\the([a-zA-Z]+)\s*\}?\s*\{\s*#1\s*\}/.exec(code);
-      if (mm && meta.theorems[mm[1]] && code.includes('\\' + mm[1], mm.index + mm[0].length)) {
-        meta.theorems[text.slice(a.from + 1, a.to - 1).trim()] = Object.assign({}, meta.theorems[mm[1]], { manual: true, counter: null, within: null });
+      if (o1 && !o2 && parseInt(text.slice(o1.from + 1, o1.to - 1), 10) === 1) {
+        const code = text.slice(b.from + 1, b.to - 1);
+        const mm = /\\renewcommand\*?\s*\{?\s*\\the([a-zA-Z]+)\s*\}?\s*\{\s*#1\s*\}/.exec(code);
+        if (mm && meta.theorems[mm[1]] && code.includes('\\' + mm[1], mm.index + mm[0].length)) {
+          meta.theorems[text.slice(a.from + 1, a.to - 1).trim()] = Object.assign({}, meta.theorems[mm[1]], { manual: true, counter: null, within: null });
+        }
       }
-      re.lastIndex = b.to;
+      re.lastIndex = e ? e.to : b.to;
     } else if (name === 'theoremstyle') {
       const a = readReq(text, after);
       if (a) style = text.slice(a.from + 1, a.to - 1).trim();
@@ -370,9 +490,19 @@ export function parsePreamble(src) {
       const o = readOpt(text, after);
       const a = readReq(text, o ? o.to : after);
       if (a) { meta[name] = text.slice(a.from + 1, a.to - 1); re.lastIndex = a.to; }
-    } else if (name === 'numberwithin') {
+    } else if (name === 'numberwithin' || name === 'counterwithin') {
       const a = readReq(text, after), b = a && readReq(text, a.to);
-      if (b) meta.numberWithin[text.slice(a.from + 1, a.to - 1).trim()] = text.slice(b.from + 1, b.to - 1).trim();
+      if (b) {
+        const target = text.slice(a.from + 1, a.to - 1).trim();
+        const parent = text.slice(b.from + 1, b.to - 1).trim();
+        if (name === 'counterwithin' && star) {
+          meta.resetWithin[target] = parent;
+        } else {
+          meta.numberWithin[target] = parent;
+          delete meta.resetWithin[target];
+          delete meta.the[target];
+        }
+      }
     } else if (name === 'crefname' || name === 'Crefname') {
       const a = readReq(text, after), b = a && readReq(text, a.to);
       if (b) {
@@ -402,20 +532,22 @@ export function parsePreamble(src) {
         pkg = pkg.trim();
         if (pkg === 'mathtools') pkg = 'amsmath';                 // which it loads
         if (pkg === 'pgfplots') tikzPlots.push('\\usepackage{pgfplots}');
-        else if (TIKZ_PACKAGES.has(pkg) && !tikzSetup.includes(`\\usepackage{${pkg}}`)) tikzSetup.push(`\\usepackage{${pkg}}`);
+        else if (TIKZ_PACKAGES.has(pkg) && !tikzPkgs.has(pkg)) { tikzPkgs.add(pkg); tikzSetup.push(`\\usepackage{${pkg}}`); }
       }
     } else if (name === 'sethlcolor') {
       const a = readReq(text, after);
       if (a) meta.hlColor = text.slice(a.from + 1, a.to - 1);
     }
-    void at;
   }
+  meta.defNames = defNames;
   // only now is every color known: a macro may use one that is defined after it
   if (meta.hlColor) meta.hlColor = cssColor(meta.hlColor, null, meta);
   for (const k in wraps) meta.wrapMacros[k] = wrapStyle(wraps[k], meta);
   meta.tikzSetup = tikzSetup.join('\n');
   // for a picture that draws an axis: the package first, wherever (or whether) the preamble loads it
   meta.tikzPlots = ['\\usepackage{pgfplots}', ...tikzPlots.filter((x) => x !== '\\usepackage{pgfplots}')].join('\n');
+  meta.colorSig = JSON.stringify([meta.colors, meta.wrapMacros, meta.hlColor, meta.svgnames]);
+  meta.metaSig = JSON.stringify([meta.theorems, [...defNames]]);
   return meta;
 }
 
@@ -428,8 +560,7 @@ function findTitleSource(text, limit) {
   const re = /\\(title|author|date)(?![a-zA-Z@])/g;
   let m;
   while ((m = re.exec(text)) && m.index < limit) {
-    const ls = text.lastIndexOf('\n', m.index) + 1;
-    if (/(^|[^\\])%/.test(text.slice(ls, m.index))) continue;        // commented out
+    if (isEscaped(text, m.index) || inLineComment(text, m.index)) continue;
     const o = readOpt(text, re.lastIndex);
     const a = readReq(text, o ? o.to : re.lastIndex);
     if (!a || a.to > limit) continue;
@@ -443,23 +574,25 @@ function findDocBegin(text) {
   const re = /\\begin\{document\}/g;
   let m;
   while ((m = re.exec(text))) {
-    const ls = text.lastIndexOf('\n', m.index) + 1;
-    const pct = text.indexOf('%', ls);
-    if (pct >= 0 && pct < m.index && text[pct - 1] !== '\\') continue;
+    if (isEscaped(text, m.index) || inLineComment(text, m.index)) continue;
     return m.index;
   }
   return -1;
 }
 
 function findEnvEnd(text, name, from) {
-  // Matching \end{name}, allowing nested environments of the same name.
+  // Matching \end{name}, allowing nested environments of the same name, ignoring commented or escaped ones.
   const open = '\\begin{' + name + '}', close = '\\end{' + name + '}';
   let depth = 1, i = from;
   while (true) {
-    const e = text.indexOf(close, i);
+    let e = text.indexOf(close, i);
+    while (e >= 0 && (isEscaped(text, e) || inLineComment(text, e))) e = text.indexOf(close, e + close.length);
     if (e < 0) return -1;
     let b = text.indexOf(open, i);
-    while (b >= 0 && b < e) { depth++; b = text.indexOf(open, b + open.length); }
+    while (b >= 0 && b < e) {
+      if (!isEscaped(text, b) && !inLineComment(text, b)) depth++;
+      b = text.indexOf(open, b + open.length);
+    }
     depth--;
     if (depth === 0) return e;
     i = e + close.length;
@@ -484,17 +617,21 @@ export function scan(text, opts = {}) {
     const d = findDocBegin(text);
     meta = parsePreamble((opts.rootPreamble ? opts.rootPreamble + '\n' : '') + (d >= 0 ? text.slice(0, d) : text));
     if (d >= 0) {
-      const nl = text.indexOf('\n', d);
-      bodyFrom = nl < 0 ? n : nl + 1;
+      const after = d + 16, nl = text.indexOf('\n', after), le = nl < 0 ? n : nl;
+      let p = after;
+      while (p < le && (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9 || text.charCodeAt(p) === 13)) p++;
+      bodyFrom = p < le && text.charCodeAt(p) !== 37 ? after : nl < 0 ? n : nl + 1;
       titleSrc = findTitleSource(text, d);
     }
   }
   const theoremNames = Object.assign({}, DEFAULT_THEOREMS);
   for (const k in meta.theorems) theoremNames[k] = meta.theorems[k].title;
+  const defNames = meta.defNames || new Set(meta.defs.map((d) => d.name));
   const push = (t) => { tokens.push(t); return t; };
   let i = bodyFrom;
   let tail = -1;
   let hl = meta.hlColor || HL_DEFAULT;      // what \hl paints with
+  let colorDirty = false;
   const groups = [];                         // \color{…} right after a brace, which may be a bare group
 
   while (i < n) {
@@ -503,10 +640,13 @@ export function scan(text, opts = {}) {
     if (c === 37) { // %
       let e = text.indexOf('\n', i);
       if (e < 0) e = n;
-      const ls = text.lastIndexOf('\n', i - 1) + 1;
-      const full = text.slice(ls, i).trim() === '';
-      const body = text.slice(i + 1, e);
-      push({ type: 'comment', from: i, to: e, full, sep: full && /^[\s=\-%*~#_+.]*$/.test(body) });
+      let full = true;
+      for (let p = i - 1; p >= 0; p--) {
+        const ch = text.charCodeAt(p);
+        if (ch === 10) break;
+        if (ch !== 32 && ch !== 9 && ch !== 13) { full = false; break; }
+      }
+      push({ type: 'comment', from: i, to: e, full, sep: full && SEP_COMMENT_RE.test(text.slice(i + 1, e)) });
       i = e;
       continue;
     }
@@ -607,7 +747,7 @@ export function scan(text, opts = {}) {
     }
   }
   // what the colors of this document are, for whatever caches things drawn with them
-  if (!opts.fragment) meta.colorSig = JSON.stringify([meta.colors, meta.wrapMacros, meta.hlColor, meta.svgnames]);
+  if (!opts.fragment && (colorDirty || !meta.colorSig)) meta.colorSig = JSON.stringify([meta.colors, meta.wrapMacros, meta.hlColor, meta.svgnames]);
   return { tokens, envs, bodyFrom, tail, meta, theoremNames, titleSrc };
 
   // ---- helpers (closures over text/tokens) ----
@@ -627,15 +767,15 @@ export function scan(text, opts = {}) {
   }
 
   function findDollar(j, dbl) {
+    let depth = 0;
     for (; j < n; j++) {
       const ch = text.charCodeAt(j);
-      if (ch === 92) { j++; continue; }
-      if (ch === 10 && /^[ \t]*\n/.test(text.slice(j + 1, j + 80))) return -1; // paragraph break
+      if (ch === 92) { const c1 = text.charCodeAt(j + 1); if (c1 !== 10 && c1 !== 13) j++; continue; }
+      if (ch === 10 && isBlankLineAfter(text, j, n)) return -1; // paragraph break
       if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return -1; j = nl - 1; continue; }
-      if (ch === 36) {
-        if (!dbl) return j;
-        if (text.charCodeAt(j + 1) === 36) return j;
-      }
+      if (ch === 123) { depth++; continue; }
+      if (ch === 125) { if (depth > 0) depth--; continue; }
+      if (ch === 36 && depth === 0 && (!dbl || text.charCodeAt(j + 1) === 36)) return j;
     }
     return -1;
   }
@@ -644,10 +784,11 @@ export function scan(text, opts = {}) {
     for (; j < n; j++) {
       const ch = text.charCodeAt(j);
       if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return -1; j = nl - 1; continue; }
-      if (ch === 10 && /^[ \t]*\n/.test(text.slice(j + 1, j + 80))) return -1; // paragraph break
+      if (ch === 10 && isBlankLineAfter(text, j, n)) return -1; // paragraph break
       if (ch === 92) {
-        if (text.charCodeAt(j + 1) === closeCode) return j;
-        j++;
+        const c1 = text.charCodeAt(j + 1);
+        if (c1 === closeCode) return j;
+        if (c1 !== 10 && c1 !== 13) j++;
       }
     }
     return -1;
@@ -692,14 +833,14 @@ export function scan(text, opts = {}) {
         return a.to;
       }
       if (MATH_ENVS.has(env)) {
-        const e = text.indexOf('\\end{' + env + '}', a.to);
+        const e = findEnvEnd(text, env, a.to);
         if (e < 0) { push({ type: 'cs', name, from, to: a.to }); return a.to; }
         const to = e + env.length + 6;
         push({ type: 'math', display: env !== 'math', env, from, to, body: { from: a.to, to: e } });
         return to;
       }
       if (VERB_ENVS.has(env)) {
-        const e = text.indexOf('\\end{' + env + '}', a.to);
+        const e = RAW_VERB_ENVS.has(env) ? text.indexOf('\\end{' + env + '}', a.to) : findEnvEnd(text, env, a.to);
         if (e < 0) { push({ type: 'cs', name, from, to: a.to }); return a.to; }
         const to = e + env.length + 6;
         push({ type: 'verb', env, from, to });
@@ -720,14 +861,18 @@ export function scan(text, opts = {}) {
       }
       const o = readOpt(text, nameTo);
       let to = o ? o.to : nameTo;
+      const nArgs = ENV_ARGS[env] || 0;
+      if (o && (env === 'minipage' || env === 'subfigure' || env === 'subtable')) {
+        for (let k = 0; k < 2; k++) { const ox = readOpt(text, to); if (!ox) break; to = ox.to; }
+      }
       let arg = null;
-      for (let q = 0; q < (ENV_ARGS[env] || 0); q++) {
-        const r = text.charCodeAt(skipBlanks(text, to)) === 123 ? readReq(text, to) : null;
+      for (let q = 0; q < nArgs; q++) {
+        let p = to;
+        if (q > 0) { const o2 = readOpt(text, p); if (o2) p = o2.to; }
+        const r = text.charCodeAt(skipBlanks(text, p)) === 123 ? readReq(text, p) : null;
         if (!r) break;
         if (!arg) arg = text.slice(r.from + 1, r.to - 1);
         to = r.to;
-        const o2 = readOpt(text, to);
-        if (o2) to = o2.to;
       }
       const tok = push({
         type: 'begin', env, from, to, nameTo,
@@ -870,7 +1015,7 @@ export function scan(text, opts = {}) {
       }, has(WRAP, name) ? null : meta.wrapMacros[name]));     // a macro of the document's brings its color along
       return a.from + 1;
     }
-    if (has(MARKUP, name) && !meta.defs.some((d) => d.name === '\\' + name)) {
+    if (has(MARKUP, name) && !defNames.has('\\' + name)) {
       // \hl{text} and \colorbox[model]{color}{text} put a background behind it, \st and \sout a line through it
       let bg = name === 'hl' ? hl : null, k = j;
       if (name === 'colorbox') {
@@ -890,17 +1035,19 @@ export function scan(text, opts = {}) {
       });
       let b = from - 1;
       while (b >= 0 && (text.charCodeAt(b) === 32 || text.charCodeAt(b) === 9)) b--;
-      if (text.charCodeAt(b) === 123 && text.charCodeAt(b - 1) !== 92 && text.charCodeAt(tok.scopeTo) === 125) { tok.brace = b; groups.push(tok); }
+      if (text.charCodeAt(b) === 123 && !isEscaped(text, b) && text.charCodeAt(tok.scopeTo) === 125) { tok.brace = b; groups.push(tok); }
       return a.to;
     }
     if (has(RAW_ARGS, name)) {
-      let to = j;
-      // \newcommand\foo{...} form
-      const mm = /^\s*\\[a-zA-Z@]+/.exec(text.slice(to, to + 60));
-      let need = RAW_ARGS[name];
-      if (mm && (name === 'newcommand' || name === 'renewcommand' || name === 'providecommand')) { to += mm[0].length; need--; }
+      let to = j, need = RAW_ARGS[name];
+      if (name === 'newcommand' || name === 'renewcommand' || name === 'providecommand') {
+        // \newcommand\foo{...} form
+        BARE_MACRO_RE.lastIndex = to;
+        if (BARE_MACRO_RE.exec(text)) { to = BARE_MACRO_RE.lastIndex; need--; }
+      }
       let got = 0;
       for (;;) {
+        if (got >= need && need > 0 && name !== 'newtheorem') break;
         const o = readOpt(text, to);
         if (o) { to = o.to; continue; }
         if (got >= need) break;
@@ -908,17 +1055,19 @@ export function scan(text, opts = {}) {
         if (!a) break;
         to = a.to; got++;
       }
-      const tok = push({ type: 'raw', name, from, to });
+      const tok = push(star ? { type: 'raw', name, star, from, to } : { type: 'raw', name, from, to });
       if (COLOR_DEF.has(name)) {
-        if (!opts.fragment) readColorDef(text, name, j, meta);      // a color defined in the body counts from here on
+        if (!opts.fragment) { readColorDef(text, name, j, meta); colorDirty = true; }      // a color defined in the body counts from here on
       } else if (name === 'sethlcolor') {
         const a = readReq(text, j);
         hl = (a && cssColor(text.slice(a.from + 1, a.to - 1), null, meta)) || hl;
       }
       if (name === 'renewcommand' || name === 'setcounter' || name === 'addtocounter' || name === 'numberwithin' || name === 'counterwithin') {
         // \renewcommand{\thetable}{A\arabic{table}} and \setcounter{table}{0} steer the numbering.
-        const m = /^\\[a-zA-Z]+\*?\s*\{?\s*(\\?[a-zA-Z@]+)\s*\}?\s*(?:\[[^\]]*\]\s*)*\{/.exec(text.slice(from, to));
-        if (m && text[to - 1] === '}' && from + m[0].length <= to - 1) { tok.target = m[1]; tok.value = text.slice(from + m[0].length, to - 1); }
+        const m = /^\\[a-zA-Z]+\*?\s*\{?\s*(\\?[a-zA-Z@]+)\s*\}?\s*(?:\[([^\]]*)\]\s*)?(?:\[[^\]]*\]\s*)?\{/.exec(text.slice(from, to));
+        if (m && text[to - 1] === '}' && from + m[0].length <= to - 1 && (name !== 'renewcommand' || !(parseInt(m[2], 10) || 0))) {
+          tok.target = m[1]; tok.value = text.slice(from + m[0].length, to - 1);
+        }
       } else if (!opts.fragment && (name === 'title' || name === 'author' || name === 'date')) {
         // \title{...} after \begin{document}: still what \maketitle prints.
         const a = /\{/.exec(text.slice(j, to));
@@ -963,78 +1112,97 @@ export function softBreaks(text, sc, keepLines) {
   const starts = [from];
   for (let i = text.indexOf('\n', from); i >= 0 && i < end; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
   const L = starts.length;
+  let curLine = 0;
   const lineOf = (pos) => {
-    let lo = 0, hi = L - 1;
+    if (pos >= starts[curLine]) { while (curLine + 1 < L && starts[curLine + 1] <= pos) curLine++; return curLine; }
+    let lo = 0, hi = curLine;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= pos) lo = mid; else hi = mid - 1; }
     return lo;
   };
+  const lineEnd = (pos, k) => { while (k + 1 < L && starts[k + 1] <= pos) k++; return k; };
   const endOf = (k) => (k + 1 < L ? starts[k + 1] - 1 : end);
-  const blank = (a, b) => { for (let i = a; i < b; i++) { const c = text.charCodeAt(i); if (c !== 32 && c !== 9) return false; } return true; };
+  const blank = (a, b) => { for (let i = a; i < b; i++) { const c = text.charCodeAt(i); if (c !== 32 && c !== 9 && c !== 13) return false; } return true; };
 
-  const keep = new Uint8Array(L);       // the line stays a line of its own
-  const prints = new Uint8Array(L);     // it has a token that prints text
-  const labels = new Uint8Array(L);     // it has a \label
-  const noBefore = new Uint8Array(L);   // what it starts with begins a new line
-  const noAfter = new Uint8Array(L);    // what it ends with ends the line
+  // Per-line flags packed in one byte: keep, prints, label, noBefore, noAfter
+  const K = 1, P = 2, LB = 4, NB = 8, NA = 16;
+  const flags = new Uint8Array(L);
   const mask = new Uint8Array(end - from);   // characters that are command syntax, not text
   const hide = (a, b) => mask.fill(1, Math.max(a, from) - from, Math.max(from, Math.min(b, end)) - from);
-  const span = (arr, a, b) => { for (let k = lineOf(a), k2 = lineOf(Math.max(a, Math.min(b, end) - 1)); k <= k2; k++) arr[k] = 1; };
-  const edges = (t) => {                // a command that opens the line, or closes it
-    const a = lineOf(t.from), b = lineOf(Math.min(t.to, end));
-    if (blank(starts[a], t.from)) noBefore[a] = 1;
-    if (blank(t.to, endOf(b))) noAfter[b] = 1;
+  const span = (bit, a, b, k0) => {
+    const last = Math.max(a, Math.min(b, end) - 1);
+    for (let l = k0; l < L && (l === k0 || starts[l] <= last); l++) flags[l] |= bit;
+  };
+  const toks = sc.tokens;
+  const blankTrail = (pos, le, ti) => {
+    let p = pos;
+    for (let q = ti + 1; q < toks.length && toks[q].from < le; q++) {
+      const u = toks[q];
+      if (u.type !== 'comment' && u.type !== 'label') return false;
+      if (!blank(p, u.from)) return false;
+      p = Math.min(u.to, le);
+    }
+    return blank(p, le);
   };
 
-  for (const t of sc.tokens) {
+  for (let ti = 0; ti < toks.length; ti++) {
+    const t = toks[ti];
     if (t.from >= end) break;
     const k = lineOf(t.from);
     switch (t.type) {
       case 'comment':
         hide(t.from, t.to);
-        if (t.full) keep[k] = 1; else noAfter[k] = 1;
+        flags[k] |= t.full ? K : NA;
         break;
       case 'math':
-        span(t.display ? keep : prints, t.from, t.to);
+        span(t.display ? K : P, t.from, t.to, k);
         break;
       case 'tabular':
-        span(keep, t.from, t.to);
+        span(K, t.from, t.to, k);
         break;
       case 'verb':
-        span(t.inline ? prints : keep, t.from, t.to);
+        span(t.inline ? P : K, t.from, t.to, k);
         break;
       case 'section':
         hide(t.open.from, t.open.to); hide(t.close.from, t.close.to);
-        if (t.level <= 3) span(keep, t.from, t.to);
-        else if (blank(starts[k], t.from)) noBefore[k] = 1;      // \paragraph{…} starts a paragraph
+        if (t.level <= 3) span(K, t.from, t.to, k);
+        else if (blank(starts[k], t.from)) flags[k] |= NB;       // \paragraph{…} starts a paragraph
         break;
       case 'style':
         hide(t.open.from, t.open.to); hide(t.close.from, t.close.to);
         break;
       case 'ref': case 'cite': case 'url':
-        span(prints, t.from, t.to);
+        span(P, t.from, t.to, k);
         break;
       case 'sym':
-        if (t.text === '') hide(t.from, t.to); else prints[k] = 1;
+        if (t.text === '') hide(t.from, t.to); else flags[k] |= P;
         break;
       case 'label':
-        hide(t.from, t.to); labels[k] = 1;
+        hide(t.from, t.to); flags[k] |= LB;
         break;
       case 'item':
-        hide(t.from, t.to); prints[k] = 1;
-        if (blank(starts[k], t.from)) noBefore[k] = 1;
+        hide(t.from, t.to); flags[k] |= P;
+        if (blank(starts[k], t.from)) flags[k] |= NB;
         break;
       case 'bibitem':
-        hide(t.from, t.to); noBefore[k] = 1;
+        hide(t.from, t.to); flags[k] |= NB;
         break;
-      case 'begin': case 'end':
-        hide(t.from, t.to); edges(t);
+      case 'begin': case 'end': {
+        hide(t.from, t.to);
+        const ek = lineEnd(Math.min(t.to, end), k);
+        if (blank(starts[k], t.from)) flags[k] |= NB;
+        if (blank(t.to, endOf(ek))) flags[ek] |= NA;
         break;
+      }
       case 'enddoc':
-        hide(t.from, t.to); keep[k] = 1;
+        hide(t.from, t.to); flags[k] |= K;
         break;
       case 'cs':
         hide(t.from, t.to);
-        if ((t.br || BREAK_CS.has(t.name)) && blank(t.to, endOf(lineOf(Math.min(t.to, end))))) noAfter[lineOf(Math.min(t.to, end))] = 1;
+        if (t.br || BREAK_CS.has(t.name)) {
+          if (!t.br && blank(starts[k], t.from)) flags[k] |= NB;
+          const ek = lineEnd(Math.min(t.to, end), k);
+          if (blankTrail(t.to, endOf(ek), ti)) flags[ek] |= NA;
+        }
         break;
       case 'colorsw':
         hide(t.from, t.to);
@@ -1043,23 +1211,24 @@ export function softBreaks(text, sc, keepLines) {
         hide(t.from, t.to);
     }
   }
-  if (keepLines) for (const e of sc.envs) if (keepLines(e)) span(keep, e.from, e.to);
+  if (keepLines) { curLine = 0; for (const e of sc.envs) if (keepLines(e)) span(K, e.from, e.to, lineOf(e.from)); }
 
   // 0: nothing to run on, 1: text, 2: only labels
   const kind = new Uint8Array(L);
   for (let k = 0; k < L; k++) {
-    if (keep[k]) continue;
-    let text1 = prints[k];
+    const f = flags[k];
+    if (f & K) continue;
+    let text1 = f & P;
     for (let i = starts[k], e = endOf(k); !text1 && i < e; i++) {
       if (mask[i - from]) continue;
       const c = text.charCodeAt(i);
-      if (c !== 32 && c !== 9 && c !== 123 && c !== 125) text1 = 1;
+      if (c !== 32 && c !== 9 && c !== 13 && c !== 123 && c !== 125) text1 = 1;
     }
-    kind[k] = text1 ? 1 : labels[k] ? 2 : 0;
+    kind[k] = text1 ? 1 : f & LB ? 2 : 0;
   }
   const out = [];
   for (let k = 0; k + 1 < L; k++) {
-    if (!kind[k] || !kind[k + 1] || noAfter[k] || noBefore[k + 1]) continue;
+    if (!kind[k] || !kind[k + 1] || (flags[k] & NA) || (flags[k + 1] & NB)) continue;
     out.push({ at: starts[k + 1] - 1, line: starts[k], after: kind[k] === 2 ? 'label' : 'text' });
   }
   return out;
@@ -1081,13 +1250,19 @@ export function splitRows(src) {
     const c = src[i];
     if (c === '%') { const nl = src.indexOf('\n', i); if (nl < 0) break; i = nl; continue; }
     if (c === '{') depth++;
-    else if (c === '}') depth--;
+    else if (c === '}') { if (depth > 0) depth--; }
     else if (c === '\\') {
       if (src.startsWith('\\begin{', i)) env++;
-      else if (src.startsWith('\\end{', i)) env--;
+      else if (src.startsWith('\\end{', i)) { if (env > 0) env--; }
       else if (src[i + 1] === '\\' && depth === 0 && env === 0) {
         rows.push(src.slice(start, i));
-        start = i + 2;
+        let next = i + 2;
+        if (src.charCodeAt(next) === 42) next++;
+        const o = readOpt(src, next);
+        if (o) next = o.to;
+        start = next;
+        i = next - 1;
+        continue;
       }
       i++;
     }
@@ -1119,6 +1294,7 @@ export function number(text, sc, inputs = {}) {
   const counters = { equation: 0, figure: 0, table: 0 };
   const the = Object.assign({}, meta.the);          // counter -> \renewcommand{\the<counter>} template
   const within = Object.assign({}, meta.numberWithin);
+  const resetWithin = Object.assign({}, meta.resetWithin);
   let appendix = false, guard = 0;
   const scope = [{ cur: null, kind: null, name: null, list: null }];
   const top = () => scope[scope.length - 1];
@@ -1129,7 +1305,7 @@ export function number(text, sc, inputs = {}) {
   for (const c in meta.counters) setRaw(c, meta.counters[c]);
   const expand = (tpl) => tpl
     .replace(/\\(arabic|alph|Alph|roman|Roman)\s*\{\s*([a-zA-Z]+)\s*\}/g, (_, st, c) => fmtCounter(st, raw(c)))
-    .replace(/\\the([a-zA-Z]+)/g, (_, c) => show(c))
+    .replace(/\\the([a-zA-Z]+)/g, (m, c) => (has(SEC_COUNTER, c) || has(counters, ckey(c)) || has(the, c) || has(meta.theorems, c) ? show(c) : m))
     .replace(/\\[a-zA-Z]+\s*|[{}]/g, '').trim();
   function show(c) {
     if (the[c] != null && guard < 6) { guard++; try { return expand(the[c]); } finally { guard--; } }
@@ -1144,7 +1320,9 @@ export function number(text, sc, inputs = {}) {
   const nextFloat = (f) => next(f, within[f]);
   const floatName = (f) => (f === 'figure' ? 'Figure' : 'Table');
   const setCur = (from, cur, kind, name) => { for (let q = from; q < scope.length; q++) { scope[q].cur = cur; scope[q].kind = kind; scope[q].name = name; } };
-  const startAppendix = () => { if (!appendix) { appendix = true; sec[1] = sec[2] = sec[3] = 0; } };
+  const startAppendix = () => {
+    if (!appendix) { appendix = true; sec[1] = sec[2] = sec[3] = 0; delete the.section; delete the.subsection; delete the.subsubsection; }
+  };
   // Does the float starting at token ti carry a numbered \caption of its own?
   const hasMainCaption = (tokens, ti, end) => {
     let sub = 0;
@@ -1158,7 +1336,7 @@ export function number(text, sc, inputs = {}) {
   };
   let listDepth = 0, enumDepth = 0;
   const open = [];                       // \input files being walked, to stop a file that includes itself
-  const metaSig = Object.keys(meta.theorems).join() + '|' + Object.keys(meta.wrapMacros).join() + '|' + meta.colorSig;
+  const metaSig = (meta.metaSig || '') + '|' + (meta.colorSig || '');
 
   walk(sc.tokens, text, null);
   return { labels, bibitems, cited };
@@ -1174,6 +1352,7 @@ export function number(text, sc, inputs = {}) {
             sec[t.level]++;
             for (let l = t.level + 1; l < 6; l++) sec[l] = 0;
             for (const c in within) if (within[c] === t.name) setRaw(c, 0);
+            for (const c in resetWithin) if (resetWithin[c] === t.name) setRaw(c, 0);
             for (const k in meta.theorems) if (meta.theorems[k].within === t.name) counters['thm:' + (meta.theorems[k].counter || k)] = 0;
             t.num = show(SEC_NAME[t.level]);
             // every open scope: a section inside \begin{appendices} or {spacing} is still the current one
@@ -1190,7 +1369,9 @@ export function number(text, sc, inputs = {}) {
           if (t.name === 'renewcommand') {
             if (t.target.startsWith('\\the')) the[t.target.slice(4)] = t.value;
           } else if (t.name === 'numberwithin' || t.name === 'counterwithin') {
-            within[t.target] = t.value.trim();
+            const parent = t.value.trim();
+            if (t.name === 'counterwithin' && t.star) resetWithin[t.target] = parent;
+            else { within[t.target] = parent; delete resetWithin[t.target]; delete the[t.target]; }
           } else {
             const v = parseInt(t.value, 10);
             if (!Number.isNaN(v)) setRaw(t.target, t.name === 'addtocounter' ? raw(t.target) + v : v);
@@ -1198,19 +1379,20 @@ export function number(text, sc, inputs = {}) {
           break;
         }
         case 'input': {
-          const src = inputs[t.path];
+          const src = has(inputs, t.path) ? inputs[t.path] : null;
           t.sub = null;
-          if (src == null || open.length > 4 || open.includes(t.path)) break;
+          if (typeof src !== 'string' || open.length > 4 || open.includes(t.path)) break;
           let sub = subScans.get(src);
           if (!sub || sub.sig !== metaSig) {          // rescanned when the preamble defines new environments or macros
             if (subScans.size > 400) subScans.clear();
             subScans.set(src, sub = scan(src, { fragment: true, meta }));
             sub.sig = metaSig;
           }
+          const inst = Object.assign({}, sub, { tokens: sub.tokens.map((u) => Object.assign({}, u)) });
           open.push(t.path);
-          walk(sub.tokens, src, at == null ? t.from : at);
+          walk(inst.tokens, src, at == null ? t.from : at);
           open.pop();
-          t.sub = sub;
+          t.sub = inst;
           break;
         }
         case 'begin': {
@@ -1245,6 +1427,9 @@ export function number(text, sc, inputs = {}) {
             if (t.env === 'enumerate') enumDepth++;
             s.list = { kind: t.env, n: 0, depth: listDepth, edepth: enumDepth, parent: top().cur && top().kind === 'item' ? top().cur : '' };
           } else if (t.env === 'appendices' || t.env === 'appendix' || t.env === 'subappendices') {
+            if ((t.env === 'appendices' || t.env === 'subappendices') && !appendix) {
+              s.prevApp = { sec: [sec[1], sec[2], sec[3]], the: { section: the.section, subsection: the.subsection, subsubsection: the.subsubsection } };
+            }
             startAppendix();
           }
           scope.push(s);
@@ -1256,6 +1441,14 @@ export function number(text, sc, inputs = {}) {
               for (let q = scope.length - 1; q >= k; q--) {
                 const l = scope[q].list;
                 if (l) { listDepth--; if (l.kind === 'enumerate') enumDepth--; }
+                const pa = scope[q].prevApp;
+                if (pa) {
+                  appendix = false;
+                  [sec[1], sec[2], sec[3]] = pa.sec;
+                  for (const key of ['section', 'subsection', 'subsubsection']) {
+                    if (pa.the[key] === undefined) delete the[key]; else the[key] = pa.the[key];
+                  }
+                }
               }
               scope.length = k;
               break;
@@ -1286,10 +1479,12 @@ export function number(text, sc, inputs = {}) {
           if (t.kind !== 'caption') break;
           t.num = undefined; t.sub = undefined;
           if (t.star) break;                            // \caption* carries no number
-          if (t.floatType === 'figure' || t.floatType === 'table') {   // \captionof{table}{...}
-            t.num = nextFloat(t.floatType);
-            t.floatName = floatName(t.floatType);
-            setCur(scope.length - 1, t.num, t.floatType, t.floatName);
+          if (t.floatType != null) {                    // \captionof{table}{...}
+            if (t.floatType === 'figure' || t.floatType === 'table') {
+              t.num = nextFloat(t.floatType);
+              t.floatName = floatName(t.floatType);
+              setCur(scope.length - 1, t.num, t.floatType, t.floatName);
+            }
             break;
           }
           let k = scope.length - 1;
@@ -1303,7 +1498,7 @@ export function number(text, sc, inputs = {}) {
             const letter = alpha(parent ? ++parent.subN : 1);
             t.sub = '(' + letter + ')';
             const kind = parent ? parent.float : 'figure';
-            setCur(k, (parent && parent.num ? parent.num : '') + letter, kind, floatName(kind));
+            setCur(s.sub ? k : k + 1, (parent && parent.num ? parent.num : '') + letter, kind, floatName(kind));
             break;
           }
           if (s.pre) s.pre = false; else s.num = nextFloat(s.float);
@@ -1335,61 +1530,99 @@ export function number(text, sc, inputs = {}) {
   }
 }
 
+const LABEL_RE = /\\label\s*\{([^{}]*)\}/g;
+const NONUMBER_RE = /\\(?:nonumber|notag)(?![a-zA-Z@])/g;
+const TAG_RE = /\\tag\s*\*?\s*\{/g;
+const ALIGNAT_ARG_RE = /^\s*\{[^{}]*\}/;
+
+function stripLabels(s, into) {
+  return s.includes('\\label') ? s.replace(LABEL_RE, (m, k, off, str) => (isEscaped(str, off) ? m : (into.push(k.trim()), ''))) : s;
+}
+function stripNonumber(s) {
+  return s.includes('\\no') ? s.replace(NONUMBER_RE, (m, off, str) => (isEscaped(str, off) ? m : '')) : s;
+}
+function extractTag(s) {
+  if (!s.includes('\\tag')) return null;
+  TAG_RE.lastIndex = 0;
+  for (let m; (m = TAG_RE.exec(s));) {
+    if (isEscaped(s, m.index)) continue;
+    const open = m.index + m[0].length - 1, close = matchBrace(s, open);
+    if (close < 0) return null;
+    const raw = s.slice(open + 1, close);
+    const cleaned = raw.replace(/\\[a-zA-Z]+\s*|[{}]/g, '').trim();
+    return /[^$\s]/.test(cleaned) ? cleaned : raw.trim();
+  }
+  return null;
+}
+function stripEqnarrayAmp(r) {
+  if (!r.includes('&')) return r;
+  let out = '', start = 0, seen = 0, depth = 0, env = 0;
+  for (let i = 0; i < r.length; i++) {
+    const c = r.charCodeAt(i);
+    if (c === 92) {
+      if (r.startsWith('\\begin{', i)) env++;
+      else if (r.startsWith('\\end{', i) && env > 0) env--;
+      i++; continue;
+    }
+    if (c === 123) depth++;
+    else if (c === 125 && depth > 0) depth--;
+    else if (c === 38 && depth === 0 && env === 0 && seen++ > 0) { out += r.slice(start, i); start = i + 1; }
+  }
+  return start === 0 ? r : out + r.slice(start);
+}
+
 function prepareMath(text, t, nextEq, labels, pos) {
   let src = text.slice(t.body.from, t.body.to);
   const found = [];
   const env = t.env || '';
   const starred = env.endsWith('*');
-  const base = env.replace('*', '');
-  const strip = (s, into) => s.replace(/\\label\s*\{([^{}]*)\}/g, (_, k) => { into.push(k.trim()); return ''; });
+  const base = starred ? env.slice(0, -1) : env;
   if (!t.display || !env || env === 'displaymath' || env === 'math') {
-    t.tex = strip(src, found);
+    t.tex = stripLabels(src, found);
     t.labels = found;
     return;
   }
-  src = src.replace(/(^|[^\\])%.*$/gm, '$1');     // a commented-out \nonumber must not count
+  if (src.includes('%')) src = stripComments(src);     // a commented-out \nonumber must not count
   const multi = base === 'align' || base === 'gather' || base === 'alignat' || base === 'flalign' || base === 'eqnarray';
   if (!multi) {
     // equation / multline: one number for the whole display
-    let body = strip(src, found);
-    let num = null;
-    if (!starred && !/\\(nonumber|notag)\b/.test(body) && !/\\tag\s*\*?\s*\{/.test(body)) num = nextEq();
-    body = body.replace(/\\(nonumber|notag)\b/g, '');
+    const rawBody = stripLabels(src, found);
+    let body = stripNonumber(rawBody);
+    const customTag = extractTag(body);
+    const num = !starred && body === rawBody && customTag == null ? nextEq() : null;
     if (base === 'multline') body = `\\begin{gathered}${body}\\end{gathered}`;
     t.tex = body + (num ? `\\tag{${num}}` : '');
-    t.num = num;
-    for (const k of found) labels.set(k, { text: num, kind: 'eq', name: 'Equation', pos });
+    const tag = num != null ? num : customTag;
+    t.num = tag;
+    for (const k of found) labels.set(k, { text: tag, kind: 'eq', name: 'Equation', pos });
     t.labels = found;
     return;
   }
   // multi-row environments: number each row unless suppressed
   let argPrefix = '';
   if (base === 'alignat') {
-    const m = /^\s*\{[^{}]*\}/.exec(src);
+    const m = ALIGNAT_ARG_RE.exec(src);
     if (m) { argPrefix = m[0]; src = src.slice(m[0].length); }
   }
   const rows = splitRows(src);
   const out = [];
   let waiting = [];                                // amsmath keeps a label until a row takes a number
-  rows.forEach((row, idx) => {
+  for (let idx = 0; idx < rows.length; idx++) {
     const rl = [];
-    let r = strip(row, rl);
-    let num = null;
-    const blank = r.trim() === '';
-    if (!(blank && idx === rows.length - 1)) {
-      if (!starred && !/\\(nonumber|notag)\b/.test(r) && !/\\tag\s*\*?\s*\{/.test(r)) num = nextEq();
-    }
-    r = r.replace(/\\(nonumber|notag)\b/g, '');
-    if (base === 'eqnarray') { let seen = 0; r = r.replace(/&/g, () => (seen++ === 0 ? '&' : '')); }
+    const rawRow = stripLabels(rows[idx], rl);
+    let r = stripNonumber(rawRow);
+    const customTag = extractTag(r);
+    const num = !(rawRow.trim() === '' && idx === rows.length - 1) && !starred && r === rawRow && customTag == null ? nextEq() : null;
+    if (base === 'eqnarray') r = stripEqnarrayAmp(r);
     out.push(r + (num ? `\\tag{${num}}` : ''));
-    if (num == null && !/\\tag\s*\*?\s*\{/.test(r)) waiting.push(...rl);
+    if (num == null && customTag == null) waiting.push(...rl);
     else {
-      const tag = num != null ? num : (/\\tag\s*\*?\s*\{([^{}]*)\}/.exec(r) || [])[1];
-      for (const k of [...waiting, ...rl]) labels.set(k, { text: tag == null ? null : tag, kind: 'eq', name: 'Equation', pos });
+      const tag = num != null ? num : customTag;
+      for (const k of [...waiting, ...rl]) labels.set(k, { text: tag, kind: 'eq', name: 'Equation', pos });
       waiting = [];
     }
     found.push(...rl);
-  });
+  }
   for (const k of waiting) labels.set(k, { text: null, kind: 'eq', name: 'Equation', pos });
   const kenv = base === 'alignat' ? 'alignat*' : base === 'gather' ? 'gather*' : 'align*';
   t.tex = `\\begin{${kenv}}${argPrefix}${out.join('\\\\')}\\end{${kenv}}`;

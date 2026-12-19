@@ -249,3 +249,51 @@ test('repeated phrases stay anchored stably while typing instead of jumping', ()
   assert.equal(lineChanges.filter((c) => c.del.includes('alpha')).length, 1);
   assert.ok(!lineChanges[0].ins.includes('mid\nnew3'), 'line diff should anchor on the first duplicate line');
 });
+
+test('wholeWords preserves lockstep alignment across dropped whitespace diffs, and removedHtml handles comments/backslashes', () => {
+  // 'a1,2b' -> 'a1, 2c': dropping '' -> ' ' must never make wholeWords drift across mismatched characters.
+  const s = state('a1,2b\n', 'a1, 2c\n');
+  const cs = changeList(s);
+  assert.deepEqual(cs.map((c) => [c.del, c.ins]), [['2b', '2c']]);
+  let doc = s.doc.toString();
+  for (const c of [...cs].reverse()) doc = doc.slice(0, c.from) + c.del + doc.slice(c.to);
+  assert.equal(doc, 'a1, 2b\n');
+
+  // Multi-line comment deletion must not swallow text after the comment line.
+  assert.match(removedHtml('before\n% comment\nafter', {}), /before.*after/);
+  // Trailing odd backslash with unclosed brace falls back to raw source instead of escaping '}'.
+  assert.equal(removedHtml('\\textbf{foo\\', {}), '\\textbf{foo\\');
+  // Unclosed \( falls back to raw source.
+  assert.equal(removedHtml('foo \\( x + 1', {}), 'foo \\( x + 1');
+  // Huge deletions truncate cleanly without scanning the whole middle.
+  const huge = 'word '.repeat(2000);
+  const rh = removedHtml(huge, {});
+  assert.ok(rh.includes(' … ') && rh.length < 1500);
+});
+
+test('oldLineFor shared cursor matches single-call results, and windowed updateDiff stays fast on large docs', () => {
+  const before = 'Keep.\nOld one.\nOld two.\nTail.\n'.repeat(20);
+  const after = 'Keep.\nNew one.\nExtra.\nTail.\n'.repeat(20);
+  const s = state(before, after), d = s.field(diffField);
+  const cur = { ci: 0, delta: 0 };
+  for (let n = 1; n <= s.doc.lines; n++) {
+    const line = s.doc.line(n);
+    assert.equal(oldLineFor(d, s.doc, line, cur), oldLineFor(d, s.doc, line));
+  }
+
+  // >80 KB doc with scattered changes: editing near the top must keep byte-identical gaps and exact downstream changes.
+  const para = (i) => `Paragraph ${i} discusses peer effects, social norms, and identification across networks.\n`;
+  const bigBase = Array.from({ length: 1100 }, (_, i) => para(i)).join('');
+  const bigStart = bigBase.replace('Paragraph 900 discusses', 'Paragraph 900 examines');
+  let bs = state(bigBase, bigStart);
+  const at = bigStart.indexOf('peer effects');
+  bs = bs.update({ changes: { from: at, to: at + 4, insert: 'group' } }).state;
+  const bd = bs.field(diffField);
+  let pa = 0, pb = 0;
+  for (const ch of bd.changes) {
+    assert.equal(bd.base.sliceString(pa, ch.fromA), bs.doc.sliceString(pb, ch.fromB));
+    pa = ch.toA; pb = ch.toB;
+  }
+  assert.equal(bd.base.sliceString(pa), bs.doc.sliceString(pb));
+  assert.deepEqual(changeList(bs).map((c) => [c.del, c.ins]), [['peer', 'group'], ['discusses', 'examines']]);
+});

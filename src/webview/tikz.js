@@ -2,7 +2,7 @@
 import { WidgetType } from '@codemirror/view';
 import { StateEffect } from '@codemirror/state';
 
-const refresh = StateEffect.define();
+export const tikzRefresh = StateEffect.define();
 const cache = new Map();
 const pending = new Map();
 let runtime;
@@ -25,6 +25,7 @@ export class TikzWidget extends WidgetType {
     this.block = block;
     this.key = JSON.stringify([setup, source]);
     this.image = cache.get(this.key);
+    if (cache.has(this.key)) { cache.delete(this.key); cache.set(this.key, this.image); }
   }
 
   eq(other) { return this.key === other.key && this.image === other.image && this.block === other.block; }
@@ -71,7 +72,7 @@ export class TikzWidget extends WidgetType {
     let task = pending.get(this.key);
     if (!task) {
       const boot = window.__TV__;
-      runtime ||= import(boot.tikzModule).catch(error => { runtime = null; throw error; });
+      runtime ||= import(boot.tikzModule).catch(error => { runtime = null; if (error && typeof error === 'object') error.transient = true; throw error; });
       task = runtime.then(module => active === generation ? module.render(this.source, this.setup, boot.tikzRoot) : null);
       pending.set(this.key, task);
     }
@@ -79,13 +80,18 @@ export class TikzWidget extends WidgetType {
     try { result = await task; }
     catch (e) { error = e; }
     if (generation !== active) return;
+    const transient = !!(error && (error.transient || error.name === 'AbortError'));
     if (pending.get(this.key) === task) {            // the first of the picture's two markers to hear of it
       pending.delete(this.key);
       if (error) { tikzError = String(error); console.debug('TikZ preview:', tikzError); }
-      if (cache.size >= 32 && !cache.has(this.key)) cache.delete(cache.keys().next().value);
-      cache.set(this.key, result);
+      else if (result) tikzError = null;
+      if (!transient && (result || error)) {
+        if (cache.size >= 32 && !cache.has(this.key)) cache.delete(cache.keys().next().value);
+        cache.delete(this.key);
+        cache.set(this.key, result);
+      }
     }
-    if (marker.isConnected) view.dispatch({ effects: refresh.of(null) });
+    if (!transient && marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
   }
 
   destroy(dom) { dom.observer?.disconnect(); }

@@ -45,12 +45,13 @@ function snapLineStart(changes, doc, pos) {
 }
 
 function snapLineEnd(changes, doc, pos) {
+  const l0 = doc.lineAt(pos);
+  pos = l0.to < doc.length ? l0.to + 1 : l0.to;
   for (;;) {
     const [a, b] = snapGap(changes, pos, 1);
+    if (b === doc.length || doc.lineAt(b).from === b) return [a, b];
     const l = doc.lineAt(b);
-    const le = l.to < doc.length ? l.to + 1 : l.to;
-    if (le === b) return [a, b];
-    pos = le;
+    pos = l.to < doc.length ? l.to + 1 : l.to;
   }
 }
 
@@ -59,47 +60,51 @@ function snapLineEnd(changes, doc, pos) {
  * Re-diffs the whole file for typical papers (fast due to prefix/suffix line trimming), and re-diffs a line-aligned
  * byte-identical window around the edit for very large documents.
  */
-function updateDiff(prev, base, oldDoc, newDoc, trChanges) {
-  if (base.length + newDoc.length <= FULL_DIFF_LIMIT) return textDiff(base.toString(), newDoc.toString());
+function updateDiff(prev, base, baseStr, oldDoc, newDoc, trChanges) {
+  if (base.length + newDoc.length <= FULL_DIFF_LIMIT) return textDiff(baseStr, newDoc.toString());
   let eFrom = oldDoc.length, eTo = 0;
   trChanges.iterChangedRanges((fromA, toA) => { if (fromA < eFrom) eFrom = fromA; if (toA > eTo) eTo = toA; });
   if (eFrom > eTo) return prev;
   const docDelta = newDoc.length - oldDoc.length;
-  if (eTo - eFrom > 20000 || Math.abs(docDelta) > 4000) return textDiff(base.toString(), newDoc.toString());
+  if (eTo - eFrom > 20000 || Math.abs(docDelta) > 4000) return textDiff(baseStr, newDoc.toString());
   const [loA, loB] = snapLineStart(prev, oldDoc, Math.max(0, eFrom - UPDATE_MARGIN));
   const [hiA, hiBOld] = snapLineEnd(prev, oldDoc, Math.min(oldDoc.length, eTo + UPDATE_MARGIN));
   const hiB = hiBOld + docDelta;
   const mid = textDiff(base.sliceString(loA, hiA), newDoc.sliceString(loB, hiB));
   const out = [];
-  for (const c of prev) {
+  let i = 0;
+  for (; i < prev.length; i++) {
+    const c = prev[i];
     if (c.toA <= loA && c.toB <= loB) out.push(c);
     else break;
   }
   for (const c of mid) out.push(c.offset(loA, loB));
-  for (const c of prev) {
+  for (; i < prev.length; i++) {
+    const c = prev[i];
     if (c.fromA >= hiA && c.fromB >= hiBOld) out.push(c.offset(0, docDelta));
   }
   return out;
 }
 
 export const diffField = StateField.define({
-  create: () => ({ base: null, changes: [] }),
+  create: () => ({ base: null, baseStr: null, changes: [] }),
   update(v, tr) {
-    let { base, changes } = v, fresh = false;
+    let { base, baseStr, changes } = v, fresh = false;
     for (const e of tr.effects) {
       if (!e.is(setDiffBase)) continue;
-      base = e.value == null ? null : Text.of(e.value.split('\n'));
-      changes = base ? textDiff(base.toString(), tr.newDoc.toString()) : [];
+      baseStr = e.value == null ? null : e.value;
+      base = baseStr == null ? null : Text.of(baseStr.split('\n'));
+      changes = base ? textDiff(baseStr, tr.newDoc.toString()) : [];
       fresh = true;
     }
-    if (!fresh && tr.docChanged && base) changes = updateDiff(changes, base, tr.startState.doc, tr.newDoc, tr.changes);
-    return fresh || (tr.docChanged && base) ? { base, changes } : v;
+    if (!fresh && tr.docChanged && base) changes = updateDiff(changes, base, baseStr, tr.startState.doc, tr.newDoc, tr.changes);
+    return fresh || (tr.docChanged && base) ? { base, baseStr, changes } : v;
   },
 });
 
 const BLANK = /^\s*$/;
 const squeeze = (s) => s.replace(/\s+/g, ' ').trim();
-const breaks = (s) => /\n[ \t]*\n/.test(s);            // holds the blank line that ends a paragraph
+const breaks = (s) => /\n[ \t]*\r?\n/.test(s);          // holds the blank line that ends a paragraph
 
 // A word, as a reader of the source sees one: a command with its backslash, a number with its decimal point.
 const WORD = /[\p{L}\p{N}\\@_]/u, DIGIT = /\d/;
@@ -118,11 +123,11 @@ export function wholeWords(changes, a, b) {
     const floorA = prev ? prev.toA : 0, floorB = prev ? prev.toB : 0;
     const ceilA = i + 1 < changes.length ? changes[i + 1].fromA : a.length;
     const ceilB = i + 1 < changes.length ? changes[i + 1].fromB : b.length;
-    if (a[fromA] !== '\\' && b[fromB] !== '\\' && wordAt(a, fromA - 1) && ((toA > fromA && wordAt(a, fromA)) || (toB > fromB && wordAt(b, fromB)))) {
-      while (fromA > floorA && fromB > floorB && wordAt(a, fromA - 1)) { fromA--; fromB--; if (a[fromA] === '\\') break; }
+    if (a[fromA] !== '\\' && b[fromB] !== '\\' && fromA > floorA && fromB > floorB && a[fromA - 1] === b[fromB - 1] && wordAt(a, fromA - 1) && ((toA > fromA && wordAt(a, fromA)) || (toB > fromB && wordAt(b, fromB)))) {
+      while (fromA > floorA && fromB > floorB && a[fromA - 1] === b[fromB - 1] && wordAt(a, fromA - 1)) { fromA--; fromB--; if (a[fromA] === '\\') break; }
     }
-    if (a[toA] !== '\\' && b[toB] !== '\\' && wordAt(a, toA) && ((toA > fromA && wordAt(a, toA - 1)) || (toB > fromB && wordAt(b, toB - 1)))) {
-      while (toA < ceilA && toB < ceilB && a[toA] !== '\\' && b[toB] !== '\\' && wordAt(a, toA)) { toA++; toB++; }
+    if (a[toA] !== '\\' && b[toB] !== '\\' && toA < ceilA && toB < ceilB && a[toA] === b[toB] && wordAt(a, toA) && ((toA > fromA && wordAt(a, toA - 1)) || (toB > fromB && wordAt(b, toB - 1)))) {
+      while (toA < ceilA && toB < ceilB && a[toA] === b[toB] && a[toA] !== '\\' && wordAt(a, toA)) { toA++; toB++; }
     }
     if (prev && fromA <= prev.toA && fromB <= prev.toB) { prev.toA = Math.max(prev.toA, toA); prev.toB = Math.max(prev.toB, toB); }
     else out.push({ fromA, toA, fromB, toB });
@@ -131,6 +136,8 @@ export function wholeWords(changes, a, b) {
 }
 
 const lists = new WeakMap();
+const lineMaps = new WeakMap();
+const removedCache = new WeakMap();
 /** [from, to) of a text with the white space around it: one line break does not tell whether a blank line stands there. */
 function spaceAround(text, from, to) {
   const lo = Math.max(0, from - 80), s = text.sliceString(lo, Math.min(text.length, to + 80));
@@ -165,7 +172,7 @@ export function changeList(state) {
     significant.push(ch);
   }
   if (!significant.length) { lists.set(diff, list); return list; }
-  const aStr = base.toString(), bStr = doc.toString();
+  const aStr = diff.baseStr != null ? diff.baseStr : base.toString(), bStr = doc.toString();
   for (const ch of wholeWords(significant, aStr, bStr)) {
     const del = aStr.slice(ch.fromA, ch.toA), ins = bStr.slice(ch.fromB, ch.toB);
     let para = null;
@@ -182,17 +189,20 @@ export function changeList(state) {
 
 /**
  * The 1-based line number in diff.base that corresponds to `line` (a CodeMirror Line of `doc`),
- * or null when `line` was purely added since the commit.
+ * or null when `line` was purely added since the commit. Passing a shared `{ ci: 0, delta: 0 }`
+ * `cursor` advances monotonically in O(N + C) across sorted lines.
  */
-export function oldLineFor(diff, doc, line) {
+export function oldLineFor(diff, doc, line, cursor) {
   if (!diff || !diff.base || diff.base.length === 0) return null;
-  const base = diff.base;
-  let delta = 0;
-  for (const c of diff.changes) {
+  const base = diff.base, chs = diff.changes;
+  let i = cursor ? cursor.ci : 0, delta = cursor ? cursor.delta : 0;
+  for (; i < chs.length; i++) {
+    const c = chs[i];
     if (c.toB < line.from || (c.toB === line.from && (c.fromB < line.from || c.toA > c.fromA))) {
       delta += (c.toB - c.fromB) - (c.toA - c.fromA);
       continue;
     }
+    if (cursor) { cursor.ci = i; cursor.delta = delta; }
     if (c.fromB > line.from) {
       const posA = Math.max(0, Math.min(base.length, line.from - delta));
       return base.lineAt(posA).number;
@@ -208,6 +218,7 @@ export function oldLineFor(diff, doc, line) {
     const mapped = baseStart + (line.number - docStart);
     return mapped <= baseEnd ? mapped : null;
   }
+  if (cursor) { cursor.ci = i; cursor.delta = delta; }
   const posA = Math.max(0, Math.min(base.length, line.from - delta));
   return base.lineAt(posA).number;
 }
@@ -217,18 +228,25 @@ export function oldLineFor(diff, doc, line) {
  * as a whole, 'del' for one where lines were taken out and nothing else changed, 'mod' for the rest.
  */
 export function changedLines(state) {
-  const out = new Map(), doc = state.doc;
+  const diff = state.field(diffField, false);
+  if (!diff || !diff.base) return new Map();
+  let out = lineMaps.get(diff);
+  if (out) return out;
+  out = new Map();
+  const doc = state.doc;
   for (const c of changeList(state)) {
     const a = doc.lineAt(c.from), b = c.to > c.from ? doc.lineAt(c.to - 1) : a;      // an added stretch that ends with a line break stops there
     for (let n = a.number; n <= b.number; n++) {
       const line = n === a.number ? a : n === b.number ? b : doc.line(n);
       if (a !== b && BLANK.test(line.text)) continue;        // the blank lines of a stretch that was added: nothing to stand beside
-      const rest = doc.sliceString(line.from, Math.max(line.from, Math.min(c.from, line.to))) + doc.sliceString(Math.min(Math.max(c.to, line.from), line.to), line.to);
-      const kind = c.para ? 'mod' : BLANK.test(c.del) && BLANK.test(rest) ? 'add' : BLANK.test(c.ins) && c.del.includes('\n') ? 'del' : 'mod';
+      const pre = c.from > line.from ? doc.sliceString(line.from, Math.min(c.from, line.to)) : '';
+      const post = c.to < line.to ? doc.sliceString(Math.max(c.to, line.from), line.to) : '';
+      const kind = c.para ? 'mod' : BLANK.test(c.del) && BLANK.test(pre) && BLANK.test(post) ? 'add' : BLANK.test(c.ins) && c.del.includes('\n') ? 'del' : 'mod';
       const was = out.get(n);
       out.set(n, was && was !== kind ? 'mod' : kind);
     }
   }
+  lineMaps.set(diff, out);
   return out;
 }
 
@@ -237,29 +255,66 @@ export function changedLines(state) {
 /** Close unclosed groups and drop stray '}' so a fragment can be drawn; null for environments or unclosed math. */
 function whole(s) {
   if (/\\(begin|end)\b/.test(s)) return null;
-  let depth = 0, math = 0, out = '';
+  let depth = 0, math = 0, paren = 0, bracket = 0, out = '';
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '\\') { out += s.slice(i, i + 2); i++; continue; }
+    if (ch === '\\') {
+      const next = s[i + 1];
+      if (next === undefined) {
+        if (depth > 0) return null;            // trailing backslash would escape an appended '}'
+        out += ch;
+        continue;
+      }
+      if (next === '(') paren++;
+      else if (next === ')') { if (paren === 0) return null; paren--; }
+      else if (next === '[') bracket++;
+      else if (next === ']') { if (bracket === 0) return null; bracket--; }
+      out += s.slice(i, i + 2);
+      i++;
+      continue;
+    }
     if (ch === '{') depth++;
     else if (ch === '}') { if (depth === 0) continue; depth--; }
     else if (ch === '$') math++;
     out += ch;
   }
-  return math % 2 === 0 ? out + '}'.repeat(depth) : null;
+  return math % 2 === 0 && paren === 0 && bracket === 0 ? out + '}'.repeat(depth) : null;
 }
 
 /** Text that was removed, as it would have read; as source when it is a fragment that cannot be drawn. */
 export function removedHtml(text, ctx) {
-  let t = text.replace(/[ \t]*\n[ \t]*\n\s*/g, ' ¶ ').replace(/\s+/g, ' ');
+  if (text.length > 4000) {
+    const head = text.slice(0, 1800).replace(/[ \t]*\r?\n[ \t]*\r?\n\s*/g, ' ¶ ').replace(/\s+/g, ' ');
+    const tail = text.slice(-900).replace(/[ \t]*\r?\n[ \t]*\r?\n\s*/g, ' ¶ ').replace(/\s+/g, ' ');
+    return esc(head.slice(0, 900) + ' … ' + tail.slice(-400));
+  }
+  const withPara = text.replace(/[ \t]*\r?\n[ \t]*\r?\n\s*/g, ' ¶ ');
+  let t = withPara.replace(/\s+/g, ' ');
   if (t.length > 1500) t = t.slice(0, 900) + ' … ' + t.slice(-400);       // a section that went: its start and its end
   else {
-    const src = whole(t);
+    // Keep single newlines when an unescaped '%' appears so comments terminate at EOL instead of swallowing later text.
+    const candidate = /(?:^|[^\\])(?:\\\\)*%/.test(withPara) ? withPara.replace(/[ \t]+/g, ' ') : t;
+    const src = whole(candidate);
     if (src) {
-      try { const html = texToHtml(src, ctx); if (html && /\S/.test(html.replace(/<[^>]*>/g, ''))) return html; } catch (_e) { /* as source, below */ }
+      try {
+        const html = texToHtml(src, ctx);
+        if (html && /\S/.test(html.replace(/<[^>]*>/g, ''))) return html.includes('\n') ? html.replace(/\s*\n\s*/g, ' ') : html;
+      } catch (_e) { /* as source, below */ }
     }
   }
   return esc(t);
+}
+
+function cachedRemovedHtml(text, ctx) {
+  if (!ctx || typeof ctx !== 'object') return removedHtml(text, ctx);
+  let byText = removedCache.get(ctx);
+  if (!byText) removedCache.set(ctx, byText = new Map());
+  let html = byText.get(text);
+  if (html === undefined) {
+    html = removedHtml(text, ctx);
+    byText.set(text, html);
+  }
+  return html;
 }
 
 class Removed extends WidgetType {
@@ -299,15 +354,19 @@ const describeChange = (c) => (c.para === 'split' ? 'paragraph split'
 function ownerSpan(tokens, from, to) {
   if (!tokens) return null;
   for (const t of tokens) {
-    if (t.from > from) break;
-    if (t.to < to) continue;
+    // colorsw may start its hidden opening brace 1 char before t.from (`t.open.from === t.from - 1`)
+    if (t.from > from + 1) break;
     if ((t.type === 'style' || t.type === 'section') && t.inner && t.inner.to > t.inner.from) {
+      if (t.to < to) continue;
       const inOpen = t.open && t.open.from <= from && to <= t.open.to;
       const inClose = t.close && t.close.from <= from && to <= t.close.to;
       if (inOpen || inClose) return [t.inner.from, t.inner.to];
     } else if (t.type === 'colorsw' && t.scopeTo > t.to) {
-      const lo = t.open ? t.open.from : t.from, hi = t.close ? t.close.to : t.to;
-      if ((lo <= from && to <= t.to) || (t.close && t.close.from <= from && to <= hi)) return [t.to, t.scopeTo];
+      const lo = t.open ? t.open.from : t.from;
+      const cmdEnd = t.to + 1;           // decorate.js may extend HIDE_INLINE over a trailing space
+      const inCmd = lo <= from && to <= cmdEnd;
+      const inClose = t.close && t.close.from <= from && to <= t.close.to;
+      if (inCmd || inClose) return [t.to, t.scopeTo];
     }
   }
   return null;
@@ -367,14 +426,14 @@ function buildDecoAndGroups(state) {
     const gi = groups.length;
     groups.push({ from: c.from, to: c.to, anchor: c.from, changes: [c], summary: '' });
     if (c.para) {       // the words are the same; the paragraphs are not
-      out.push(Decoration.widget({ widget: c.para === 'split' ? new Break(gi) : new Removed(removedHtml('\n\n', ctx), false, gi), side: -1 }).range(c.from));
+      out.push(Decoration.widget({ widget: c.para === 'split' ? new Break(gi) : new Removed(cachedRemovedHtml('\n\n', ctx), false, gi), side: -1 }).range(c.from));
       continue;
     }
     const hasIns = c.to > c.from && !BLANK.test(c.ins);
     // CodeMirror puts a cm-widgetBuffer between <del> and <ins>, so the gap lives on <del> itself
     if (!BLANK.test(c.del)) {
       const sep = hasIns && !/\s$/.test(c.del) && !/^\s/.test(c.ins);
-      out.push(Decoration.widget({ widget: new Removed(removedHtml(c.del, ctx), sep, gi), side: -1 }).range(c.from));
+      out.push(Decoration.widget({ widget: new Removed(cachedRemovedHtml(c.del, ctx), sep, gi), side: -1 }).range(c.from));
     }
     if (hasIns) {
       // inclusive, to open before whatever starts at the same place: a formula that is new as a whole is then inside the mark
@@ -432,15 +491,18 @@ function bars(view) {
   const left0 = sr.left - view.scrollDOM.scrollLeft * view.scaleX;
   const top0 = sr.top - view.scrollDOM.scrollTop * view.scaleY;
   const content = view.contentDOM.getBoundingClientRect();
-  const x = round(content.left + parseFloat(getComputedStyle(view.contentDOM).paddingLeft) * view.scaleX - left0 - 7);
+  const x = round(content.left + parseFloat(getComputedStyle(view.contentDOM).paddingLeft) * view.scaleX - left0 - 7 * view.scaleX);
   const out = [];
   const pushBar = (kind, y, h, from, to) => {
     const prev = out[out.length - 1];
     // Merge overlapping bars (e.g. flowed source lines sharing a visual row) so two bars never stack on top of each other.
-    if (prev && y < prev.y + prev.h - 1) {
+    if (prev && y < prev.y + prev.h - 1 && prev.y < y + h - 1) {
+      const top = Math.min(prev.y, y);
       const bottom = Math.max(prev.y + prev.h, y + h);
-      prev.h = round(bottom - prev.y);
+      prev.y = top;
+      prev.h = round(bottom - top);
       if (prev.kind !== kind) prev.kind = 'mod';
+      prev.from = Math.min(prev.from, from);
       prev.to = Math.max(prev.to, to);
       return;
     }
@@ -473,7 +535,7 @@ function bars(view) {
           const k = lines.get(n);
           if (k) kind = kind && kind !== k ? 'mod' : k;
         }
-        if (kind) pushBar(kind === 'del' ? 'mod' : kind, round(view.documentTop + b.top * view.scaleY - top0 + 3), round(Math.max(4, b.height * view.scaleY - 6)), b.from, b.to);
+        if (kind) pushBar(kind === 'del' ? 'mod' : kind, round(view.documentTop + (b.top + 3) * view.scaleY - top0), round(Math.max(4, (b.height - 6) * view.scaleY)), b.from, b.to);
       }
     }
   }
@@ -483,7 +545,7 @@ function bars(view) {
 const barLayer = layer({
   above: true,
   class: 'tv-chgbars',
-  update: (u) => u.docChanged || u.selectionSet || u.viewportChanged || u.geometryChanged ||
+  update: (u) => u.docChanged || u.viewportChanged || u.geometryChanged ||
     u.startState.field(diffField) !== u.state.field(diffField) ||
     u.startState.field(decoField) !== u.state.field(decoField) ||
     u.startState.field(focusField) !== u.state.field(focusField),
@@ -495,8 +557,9 @@ const barLayer = layer({
 /** Collect all changes in `changeList(state)` that overlap [from, to]. */
 function changesInRange(state, from, to) {
   const list = changeList(state);
-  const hits = list.filter((c) => (c.to > c.from ? c.from <= to && c.to >= from : c.from >= from && c.from <= to));
-  return hits;
+  return list.filter((c) => (c.to > c.from
+    ? (to > from ? c.from < to && c.to > from : c.from <= from && c.to >= from)
+    : (c.from >= from && c.from <= to)));
 }
 
 /** Find the revertible group at a document position (used by Revert Change command and gotoChange). */
@@ -519,10 +582,13 @@ function groupAtPos(state, pos) {
 /** Revert a list of change entries in a single undoable transaction. */
 function applyRevert(view, list) {
   if (!list || !list.length) return false;
-  const edits = list.map((c) => ({ from: c.from, to: c.to, insert: c.del }));
+  const sorted = list.length > 1 ? [...list].sort((a, b) => a.from - b.from) : list;
+  const edits = sorted.map((c) => ({ from: c.from, to: c.to, insert: c.del }));
+  const delta = sorted.reduce((s, c) => s + c.del.length - (c.to - c.from), 0);
+  const newLen = Math.max(0, view.state.doc.length + delta);
   view.dispatch({
     changes: edits,
-    selection: { anchor: Math.min(list[0].from, view.state.doc.length) },
+    selection: { anchor: Math.min(sorted[0].from, newLen) },
     effects: setPopover.of(null),
     userEvent: 'input',
   });
@@ -538,11 +604,18 @@ export function revertChange(view) {
   return hit ? applyRevert(view, hit.group.changes) : false;
 }
 
-let hoverShowTimer = null, hoverHideTimer = null, tipHovered = false;
-const clearHoverTimers = () => {
-  if (hoverShowTimer) { clearTimeout(hoverShowTimer); hoverShowTimer = null; }
-  if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
-};
+const hoverStates = new WeakMap();
+function hoverOf(view) {
+  let hs = hoverStates.get(view);
+  if (!hs) hoverStates.set(view, hs = { showTimer: null, hideTimer: null, tipHovered: false });
+  return hs;
+}
+function clearHoverTimers(view) {
+  const hs = hoverStates.get(view);
+  if (!hs) return;
+  if (hs.showTimer) { clearTimeout(hs.showTimer); hs.showTimer = null; }
+  if (hs.hideTimer) { clearTimeout(hs.hideTimer); hs.hideTimer = null; }
+}
 
 function makePopoverTooltip(pop) {
   return {
@@ -550,67 +623,71 @@ function makePopoverTooltip(pop) {
     above: true,
     arrow: false,
     create(view) {
+      const hs = hoverOf(view);
       const dom = document.createElement('div');
       dom.className = 'tv-chg-tip';
-      dom.addEventListener('mouseenter', () => { tipHovered = true; clearHoverTimers(); });
+      dom.addEventListener('mouseenter', () => { hs.tipHovered = true; clearHoverTimers(view); });
       dom.addEventListener('mouseleave', () => {
-        tipHovered = false;
+        hs.tipHovered = false;
         const cur = view.state.field(popoverField, false);
         if (cur && !cur.pinned) {
-          hoverHideTimer = setTimeout(() => { if (!tipHovered) view.dispatch({ effects: setPopover.of(null) }); }, 220);
+          clearHoverTimers(view);
+          hs.hideTimer = setTimeout(() => { hs.hideTimer = null; if (!hs.tipHovered) view.dispatch({ effects: setPopover.of(null) }); }, 220);
         }
       });
+
+      const info = document.createElement('div');
+      info.className = 'tv-chg-summary';
+      const row = document.createElement('div');
+      row.className = 'tv-chg-actions';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tv-chg-btn tv-chg-revert';
+      btn.textContent = '↺ Revert';
+      btn.title = 'Revert this change back to the committed version (Cmd/Ctrl+Z to undo)';
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        clearHoverTimers(view);
+        hs.tipHovered = false;
+        const cur = view.state.field(popoverField, false);
+        if (cur) applyRevert(view, cur.changes);
+      });
+      row.appendChild(btn);
+
+      const nav = document.createElement('span');
+      nav.className = 'tv-chg-nav';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'tv-chg-btn';
+      prevBtn.textContent = '↑';
+      prevBtn.title = 'Previous change (Shift+Alt+F5)';
+      prevBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); gotoChange(view, -1); });
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'tv-chg-btn';
+      nextBtn.textContent = '↓';
+      nextBtn.title = 'Next change (Alt+F5)';
+      nextBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); gotoChange(view, 1); });
+      nav.appendChild(prevBtn);
+      nav.appendChild(nextBtn);
+      row.appendChild(nav);
+      dom.appendChild(info);
+      dom.appendChild(row);
 
       const fill = (state) => {
         const cur = state.field(popoverField, false);
         if (!cur) return;
-        dom.replaceChildren();
-        if (cur.summary) {
-          const info = document.createElement('div');
-          info.className = 'tv-chg-summary';
-          info.textContent = cur.summary;
-          dom.appendChild(info);
-        }
-        const row = document.createElement('div');
-        row.className = 'tv-chg-actions';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'tv-chg-btn tv-chg-revert';
-        btn.textContent = '↺ Revert';
-        btn.title = 'Revert this change back to the committed version (Cmd/Ctrl+Z to undo)';
-        btn.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          clearHoverTimers();
-          tipHovered = false;
-          applyRevert(view, cur.changes);
-        });
-        row.appendChild(btn);
-
-        const total = changeList(state).length;
-        if (total > 1) {
-          const nav = document.createElement('span');
-          nav.className = 'tv-chg-nav';
-          const prevBtn = document.createElement('button');
-          prevBtn.type = 'button';
-          prevBtn.className = 'tv-chg-btn';
-          prevBtn.textContent = '↑';
-          prevBtn.title = 'Previous change (Shift+Alt+F5)';
-          prevBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); gotoChange(view, -1); });
-          const nextBtn = document.createElement('button');
-          nextBtn.type = 'button';
-          nextBtn.className = 'tv-chg-btn';
-          nextBtn.textContent = '↓';
-          nextBtn.title = 'Next change (Alt+F5)';
-          nextBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); gotoChange(view, 1); });
-          nav.appendChild(prevBtn);
-          nav.appendChild(nextBtn);
-          row.appendChild(nav);
-        }
-        dom.appendChild(row);
+        info.textContent = cur.summary || '';
+        info.style.display = cur.summary ? '' : 'none';
+        nav.style.display = changeList(state).length > 1 ? '' : 'none';
       };
       fill(view.state);
-      return { dom, update(u) { if (u.startState.field(popoverField) !== u.state.field(popoverField)) fill(u.state); } };
+      return {
+        dom,
+        update(u) { if (u.startState.field(popoverField) !== u.state.field(popoverField)) fill(u.state); },
+        destroy() { hs.tipHovered = false; },
+      };
     },
   };
 }
@@ -642,7 +719,8 @@ const popoverEvents = EditorView.domEventHandlers({
   },
   keydown(e, view) {
     if (e.key === 'Escape' && view.state.field(popoverField)) {
-      clearHoverTimers();
+      clearHoverTimers(view);
+      hoverOf(view).tipHovered = false;
       view.dispatch({ effects: setPopover.of(null) });
       return true;
     }
@@ -667,12 +745,15 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
       if (!groups[gi]) return;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
-      clearHoverTimers();
+      const hs = hoverOf(this.view);
+      clearHoverTimers(this.view);
       const cur = this.view.state.field(popoverField);
-      if (cur && cur.groupIdx === gi) return;
-      hoverShowTimer = setTimeout(() => {
-        hoverShowTimer = null;
+      if (cur && (cur.pinned || cur.groupIdx === gi)) return;
+      hs.showTimer = setTimeout(() => {
+        hs.showTimer = null;
         if (this.suppressHover) return;
+        const active = this.view.state.field(popoverField);
+        if (active && active.pinned) return;
         const now = this.view.state.field(changesDeco).groups[gi];
         if (!now) return;
         this.view.dispatch({ effects: setPopover.of({ anchor: now.anchor, changes: now.changes, summary: now.summary, pinned: false, groupIdx: gi }) });
@@ -692,13 +773,14 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
       if (!from) return;
       const to = e.relatedTarget instanceof Element ? e.relatedTarget : null;
       if (to && (to.closest('[data-chg]') === from || to.closest('.tv-chg-tip'))) return;
-      if (hoverShowTimer) { clearTimeout(hoverShowTimer); hoverShowTimer = null; }
+      const hs = hoverOf(this.view);
+      if (hs.showTimer) { clearTimeout(hs.showTimer); hs.showTimer = null; }
       const cur = this.view.state.field(popoverField);
       if (cur && !cur.pinned) {
-        if (hoverHideTimer) clearTimeout(hoverHideTimer);
-        hoverHideTimer = setTimeout(() => {
-          hoverHideTimer = null;
-          if (!tipHovered) this.view.dispatch({ effects: setPopover.of(null) });
+        if (hs.hideTimer) clearTimeout(hs.hideTimer);
+        hs.hideTimer = setTimeout(() => {
+          hs.hideTimer = null;
+          if (!hs.tipHovered) this.view.dispatch({ effects: setPopover.of(null) });
         }, 240);
       }
     };
@@ -709,7 +791,7 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
       if (bar) {
         e.preventDefault();
         e.stopPropagation();
-        clearHoverTimers();
+        clearHoverTimers(this.view);
         const from = Number(bar.dataset.from), to = Number(bar.dataset.to);
         const hits = changesInRange(this.view.state, from, to);
         if (!hits.length) return;
@@ -726,7 +808,7 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
         if (!g) return;
         e.preventDefault();
         e.stopPropagation();
-        clearHoverTimers();
+        clearHoverTimers(this.view);
         this.view.dispatch({ effects: setPopover.of({ anchor: g.anchor, changes: g.changes, summary: g.summary, pinned: true, groupIdx: gi }) });
       }
     };
@@ -739,11 +821,13 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
     if (u.docChanged) {
       // Editing rebuilds <ins> nodes under a stationary pointer; wait for real pointer movement before re-opening on hover.
       this.suppressHover = true;
-      clearHoverTimers();
+      clearHoverTimers(this.view);
     }
   }
   destroy() {
-    clearHoverTimers();
+    clearHoverTimers(this.view);
+    const hs = hoverStates.get(this.view);
+    if (hs) hs.tipHovered = false;
     this.view.scrollDOM.removeEventListener('mousemove', this.onMouseMove);
     this.view.scrollDOM.removeEventListener('mouseover', this.onMouseOver);
     this.view.scrollDOM.removeEventListener('mouseout', this.onMouseOut);
@@ -764,15 +848,17 @@ export function gotoChange(view, dir) {
   if (dir > 0) { i = list.findIndex((c) => c.from > head); if (i < 0) i = 0; }
   else { i = list.length - 1; for (let k = list.length - 1; k >= 0; k--) if (list[k].from < head) { i = k; break; } }
   const target = list[i];
-  const hit = groupAtPos(view.state, target.from);
-  const effects = [EditorView.scrollIntoView(target.from, { y: 'center' })];
-  if (hit) {
-    effects.push(setPopover.of({
-      anchor: hit.group.anchor, changes: hit.group.changes, summary: hit.group.summary,
-      pinned: true, groupIdx: hit.index,
-    }));
-  }
-  view.dispatch({ selection: { anchor: target.from }, effects });
+  view.dispatch({ selection: { anchor: target.from }, effects: [EditorView.scrollIntoView(target.from, { y: 'center' })] });
   view.focus();
+  // Resolve the group after selection + focus so revealed tv-mod widgets reflect their live source groups.
+  const hit = groupAtPos(view.state, target.from);
+  if (hit) {
+    view.dispatch({
+      effects: [setPopover.of({
+        anchor: hit.group.anchor, changes: hit.group.changes, summary: hit.group.summary,
+        pinned: true, groupIdx: hit.index,
+      })],
+    });
+  }
   return true;
 }

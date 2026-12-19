@@ -70,3 +70,28 @@ test('the directory to watch for commits', async () => {
   assert.equal(dirs.length, 2, JSON.stringify(dirs));
   assert.ok(dirs.includes(path.join(dir, '.git')), 'includes common .git dir: ' + JSON.stringify(dirs));
 });
+
+test('validRef accepts valid git revisions and rejects malformed ref names', () => {
+  for (const ok of ['HEAD', 'HEAD~3', 'HEAD^2', 'origin/main', 'v0.7.0', 'release/0.8.0', 'HEAD@{1}', '@{u}', 'v0.7.0^{}']) {
+    assert.equal(git.validRef(ok), true, ok);
+  }
+  for (const bad of ['', null, '--opt', 'a..b', 'a:b', '/main', 'main/', 'a//b', '.a', 'a.', 'a/.b', 'a.lock', 'a.lock/b', 'HEAD@{1', 'HEAD@1}', 'HEAD}{']) {
+    assert.equal(git.validRef(bad), false, String(bad));
+  }
+});
+
+test('nonexistent dir reports repo; LC_MESSAGES=C, signal kill, and maxBuffer are handled cleanly', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-git-edge-'));
+  try {
+    assert.deepEqual(await git.baseText(path.join(tmp, 'no-such-dir', 'a.tex')), { text: null, why: 'repo' });
+    const fake = (name, js) => {
+      const bin = path.join(tmp, name), s = bin + '.js';
+      fs.writeFileSync(s, js);
+      fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${s}" "$@"\n`, { mode: 0o755 });
+      return bin;
+    };
+    assert.deepEqual(await git.baseText(path.join(tmp, 'a.tex'), 'HEAD', fake('env', 'process.stdout.write(process.env.LC_MESSAGES || "");')), { text: 'C' });
+    assert.deepEqual(await git.baseText(path.join(tmp, 'a.tex'), 'HEAD', fake('sig', 'process.kill(process.pid, "SIGTERM");')), { text: null, why: 'git' });
+    assert.deepEqual(await git.baseText(path.join(tmp, 'a.tex'), 'HEAD', fake('big', 'process.stdout.write("x".repeat(33 * 1024 * 1024));')), { text: null, why: 'git' });
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

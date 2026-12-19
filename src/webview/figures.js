@@ -5,22 +5,43 @@ import { esc } from './render.js';
 
 const pending = new Map();
 const done = new Map();
-const failed = new Set();
+const failed = new Map();
 const versions = new Map();
 const RASTER = /\.(png|jpe?g|gif|svg|webp|bmp)$/i;
 const TEXTWIDTH_PT = 468;
+const MAX_DONE = 64;
 
 let pdfP = null;
 function pdfModule() {
-  if (!pdfP) pdfP = import(window.__TV__.pdfModule);
-  return pdfP;
+  return pdfP ||= import(window.__TV__.pdfModule).catch((e) => { pdfP = null; throw e; });
 }
 
-function candidates(path, dirs) {
-  const exts = /\.(pdf|png|jpe?g|gif|svg|webp|bmp|eps)$/i.test(path) ? [''] : ['.pdf', '.png', '.jpg', '.jpeg', '.svg'];
+export function normPath(p) {
+  const s = String(p || '').replace(/\\/g, '/'), abs = s.startsWith('/'), out = [];
+  for (const part of s.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..' && out.length && out[out.length - 1] !== '..') out.pop();
+    else if (part !== '..' || !abs) out.push(part);
+  }
+  return (abs ? '/' : '') + out.join('/');
+}
+
+export function candidates(path, dirs = []) {
+  const exts = /\.(pdf|png|jpe?g|gif|svg|webp|bmp|eps)$/i.test(path) ? [''] : ['.pdf', '.png', '.jpg', '.jpeg', '.svg', '.gif', '.webp', '.bmp'];
   const out = [];
-  for (const d of ['', ...dirs]) for (const e of exts) out.push(d + path + e);
+  for (const d of ['', ...(dirs || [])]) for (const e of exts) {
+    const c = normPath(d + path + e);
+    if (c && !out.includes(c)) out.push(c);
+  }
   return out;
+}
+
+export function assetUrl(base, c, gen) {
+  const [, prefix = '', q = '', hash = ''] = /^([^?#]*)(?:\?([^#]*))?(#.*)?$/.exec(base || '') || [];
+  const rel = normPath(c).split('/').map(encodeURIComponent).join('/');
+  const joined = prefix ? prefix.replace(/\/+$/, '') + '/' + rel.replace(/^\/+/, '') : rel;
+  const qs = [q, gen ? 'v=' + gen : ''].filter(Boolean).join('&');
+  return joined + (qs ? '?' + qs : '') + hash;
 }
 
 function probeImage(url) {
@@ -32,10 +53,10 @@ function probeImage(url) {
   });
 }
 
-async function load(base, path, dirs, gen) {
+async function load(base, cands, gen) {
   let last = new Error('file not found');
-  for (const c of candidates(path, dirs)) {
-    const url = base.replace(/\/$/, '') + '/' + c.split('/').map(encodeURIComponent).join('/') + (gen ? '?v=' + gen : '');
+  for (const c of cands) {
+    const url = assetUrl(base, c, gen);
     try {
       if (RASTER.test(c)) return Object.assign(await probeImage(url), { file: c });
       if (/\.pdf$/i.test(c)) {
@@ -51,16 +72,14 @@ async function load(base, path, dirs, gen) {
   throw last;
 }
 
-function widthFromOpt(opt) {
-  let m = /width\s*=\s*([\d.]*)\s*\\(textwidth|linewidth|columnwidth|hsize)/.exec(opt);
-  if (m) return { frac: m[1] === '' ? 1 : parseFloat(m[1]) };
-  m = /width\s*=\s*([\d.]+)\s*(cm|in|pt|mm)/.exec(opt);
-  if (m) {
-    const pt = parseFloat(m[1]) * { cm: 28.45, in: 72.27, pt: 1, mm: 2.845 }[m[2]];
-    return { frac: Math.min(1, pt / TEXTWIDTH_PT) };
-  }
-  m = /scale\s*=\s*([\d.]+)/.exec(opt);
-  if (m) return { scale: parseFloat(m[1]) };
+export function widthFromOpt(opt) {
+  const s = String(opt || '');
+  let m = /(?<![a-zA-Z])width\s*=\s*(\d+(?:\.\d*)?|\.\d+)?\s*\\(textwidth|linewidth|columnwidth|hsize)\b/.exec(s);
+  if (m) { const v = m[1] == null ? 1 : parseFloat(m[1]); if (Number.isFinite(v) && v > 0) return { frac: v }; }
+  m = /(?<![a-zA-Z])width\s*=\s*(\d+(?:\.\d*)?|\.\d+)\s*(cm|in|pt|mm)\b/.exec(s);
+  if (m) { const v = parseFloat(m[1]); if (Number.isFinite(v) && v > 0) return { frac: Math.min(1, v * { cm: 28.45, in: 72.27, pt: 1, mm: 2.845 }[m[2]] / TEXTWIDTH_PT) }; }
+  m = /(?<![a-zA-Z])scale\s*=\s*(\d+(?:\.\d*)?|\.\d+)(?![\d.])/.exec(s);
+  if (m) { const v = parseFloat(m[1]); if (Number.isFinite(v) && v > 0) return { scale: v }; }
   return {};
 }
 
@@ -69,53 +88,72 @@ export class FigureWidget extends WidgetType {
     super();
     this.path = path; this.opt = opt || ''; this.base = base || ''; this.dirs = dirs || [];
     this.gen = gen; this.block = block;
-    this.key = [path, this.opt, this.base, this.dirs.join(','), gen, block].join('|');
-    this.cacheKey = [this.base, path, this.dirs.join(',')].join('|');
+    this.cacheKey = [this.base, path, ...this.dirs].join('\0');
+    this.key = [path, this.opt, this.base, ...this.dirs, versions.get(this.cacheKey) || 0, block ? 1 : 0].join('\0');
   }
-  eq(o) { return o.key === this.key; }
+  eq(o) { return o instanceof FigureWidget && o.key === this.key; }
   toDOM(view) {
     const el = document.createElement(this.block ? 'div' : 'span');
     el.className = 'tv-figure';
-    const w = widthFromOpt(this.opt);
+    const w = widthFromOpt(this.opt), k = this.cacheKey;
     const show = (info) => {
       const img = document.createElement('img');
-      img.src = info.url;
-      img.alt = this.path;
-      const frac = w.frac != null ? w.frac : Math.min(1, (info.w * (w.scale || 1)) / TEXTWIDTH_PT);
-      img.style.width = Math.round(frac * 1000) / 10 + '%';
-      if (info.w && info.h) img.style.aspectRatio = `${info.w} / ${info.h}`;
+      img.src = info.url; img.alt = this.path;
+      const frac = w.frac != null ? w.frac : (info.w > 0 ? Math.min(1, (info.w * (w.scale || 1)) / TEXTWIDTH_PT) : null);
+      if (frac != null) img.style.width = Math.round(frac * 1000) / 10 + '%';
+      if (info.w > 0 && info.h > 0) img.style.aspectRatio = `${info.w} / ${info.h}`;
       el.replaceChildren(img);
-      view.requestMeasure();
     };
-    const info = done.get(this.cacheKey);
-    if (info) { show(info); return el; }
+    const info = done.get(k);
+    if (info) { done.delete(k); done.set(k, info); show(info); return el; }
+    const fail = failed.get(k);
+    if (fail) { el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(fail.msg)}</span>`; return el; }
     el.innerHTML = `<span class="tv-figure-ph">${esc(this.path)}</span>`;
-    let p = pending.get(this.cacheKey);
-    if (!p) pending.set(this.cacheKey, p = load(this.base, this.path, this.dirs, versions.get(this.cacheKey) || 0));
-    p.then((res) => { done.set(this.cacheKey, res); failed.delete(this.cacheKey); show(res); }, (err) => {
-      failed.add(this.cacheKey);
+    let entry = pending.get(k);
+    if (!entry) {
+      const ver = versions.get(k) || 0, cands = candidates(this.path, this.dirs);
+      entry = { ver, cands, p: null };
+      pending.set(k, entry);
+      entry.p = load(this.base, cands, ver).then((res) => {
+        if (pending.get(k) === entry && (versions.get(k) || 0) === ver) {
+          if (done.size >= MAX_DONE && !done.has(k)) done.delete(done.keys().next().value);
+          done.delete(k); done.set(k, Object.assign(res, { cands })); failed.delete(k);
+        }
+        return res;
+      }, (err) => {
+        if (pending.get(k) === entry && (versions.get(k) || 0) === ver) {
+          if (failed.size >= 128 && !failed.has(k)) failed.delete(failed.keys().next().value);
+          failed.set(k, { msg: err && err.message || String(err), cands });
+        }
+        throw err;
+      }).finally(() => { if (pending.get(k) === entry) pending.delete(k); });
+    }
+    entry.p.then((res) => {
+      if ((versions.get(k) || 0) !== entry.ver || !el.isConnected) return;
+      show(res); view.requestMeasure();
+    }, (err) => {
+      if ((versions.get(k) || 0) !== entry.ver || !el.isConnected) return;
       el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(err && err.message || err)}</span>`;
       view.requestMeasure();
     });
     return el;
   }
-  get estimatedHeight() {
-    const info = done.get(this.cacheKey);
-    return this.block ? (info ? 360 : 60) : -1;
-  }
+  get estimatedHeight() { return this.block ? (done.has(this.cacheKey) ? 360 : 60) : -1; }
   ignoreEvent() { return false; }
 }
 
 /** Files changed on disk (paths relative to the document). Returns true if any figure must reload. */
 export function invalidateAssets(paths) {
-  const changed = new Set(paths.map((p) => p.replace(/^\.\//, '')));
-  let hit = false;
-  const drop = (k) => { done.delete(k); pending.delete(k); failed.delete(k); versions.set(k, (versions.get(k) || 0) + 1); hit = true; };
-  for (const [k, info] of [...done]) if (changed.has(String(info.file).replace(/^\.\//, ''))) drop(k);
-  for (const k of [...failed]) drop(k); // a missing figure may have just been generated
-  return hit;
+  const changed = new Set((paths || []).map(normPath).filter(Boolean));
+  if (!changed.size) return false;
+  const keys = new Set();
+  for (const map of [done, pending, failed]) {
+    for (const [k, v] of map) if (v.cands.some((c) => changed.has(c))) keys.add(k);
+  }
+  for (const k of keys) { done.delete(k); pending.delete(k); failed.delete(k); versions.set(k, (versions.get(k) || 0) + 1); }
+  return keys.size > 0;
 }
 
 export function figureStats() {
-  return { rendered: done.size, pending: pending.size - done.size };
+  return { rendered: done.size, pending: pending.size };
 }

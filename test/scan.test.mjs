@@ -177,3 +177,204 @@ test('title block: where \\title, \\author and \\date are written', () => {
   assert.equal(at(t2, s2.titleSrc.title), 'New \\emph{one}');
   assert.equal(s2.titleSrc.author, undefined);
 });
+
+test('expand() only expands known \\the<counter> names', () => {
+  const src = [
+    '\\begin{document}',
+    '\\section{One}',
+    '\\renewcommand{\\thetable}{\\textbf{S}\\theta\\arabic{table}}',
+    '\\renewcommand{\\thefigure}{\\textnormal{F}\\therefore\\arabic{figure}}',
+    '\\renewcommand{\\theequation}{\\thesection.\\arabic{equation}}',
+    '\\begin{table}\\caption{T}\\label{t}\\end{table}',
+    '\\begin{figure}\\caption{F}\\label{f}\\end{figure}',
+    '\\begin{equation}x\\label{e}\\end{equation}',
+    '\\end{document}',
+  ].join('\n');
+  const n = number(src, scan(src));
+  assert.deepEqual(Object.fromEntries([...n.labels].map(([k, v]) => [k, v.text])), { t: 'S1', f: 'F1', e: '1.1' });
+});
+
+test('backslash parity in comments, \\begin{document}, bodyFrom, and env ends', () => {
+  const doc = [
+    '\\newcommand{\\keep}{ok}\\\\% \\newcommand{\\keep}{bad}',
+    '\\\\% \\begin{document}',
+    '\\% % \\begin{document}',
+    '\\\\begin{document}',
+    '\\% \\begin{document} Hello $x$',
+    '\\begin{equation}',
+    '  % \\end{equation}',
+    '  \\\\end{equation}',
+    '  a = b \\\\% \\end{equation}',
+    '\\end{equation}',
+    '\\begin{tikzpicture}',
+    '  % \\end{tikzpicture}',
+    '  \\draw (0,0) -- (1,1);',
+    '\\end{tikzpicture}',
+    '\\begin{verbatim}',
+    '% \\end{verbatim}',
+    'after',
+    '\\end{document}',
+  ].join('\n');
+  const s = scan(doc);
+  assert.equal(s.meta.textMacros.keep, 'ok');
+  const maths = s.tokens.filter((t) => t.type === 'math');
+  assert.equal(maths.length, 2);
+  assert.equal(doc.slice(maths[0].body.from, maths[0].body.to), 'x');
+  assert.match(doc.slice(maths[1].body.from, maths[1].body.to), /a = b/);
+  const verbs = s.tokens.filter((t) => t.type === 'verb');
+  assert.equal(verbs.length, 2);
+  assert.match(doc.slice(verbs[0].from, verbs[0].to), /\\draw/);
+  assert.ok(!doc.slice(verbs[1].from, verbs[1].to).includes('after'), 'raw verbatim closes even after %');
+});
+
+test('math scanning: nested braces in $...$, CRLF and \\\\\\n blank lines', () => {
+  const s1 = scan('$a \\text{$b$} c$', { fragment: true });
+  assert.equal(s1.tokens.filter((t) => t.type === 'math').length, 1);
+  assert.equal(s1.tokens[0].to, 16);
+
+  for (const frag of ['$x\\\n\nNext $y$', '$x\r\n  \r\nNext $y$', '\\[ x\\\n\nNext $y$', '\\[ x\r\n\r\nNext $y$']) {
+    const s = scan(frag, { fragment: true });
+    const m = s.tokens.filter((t) => t.type === 'math');
+    assert.equal(m.length, 1, frag);
+    assert.equal(frag.slice(m[0].body.from, m[0].body.to), 'y', frag);
+  }
+});
+
+test('math \\tag (single & multi-row), parity, trailing \\\\[6pt], and eqnarray &', () => {
+  const src = [
+    '\\begin{document}',
+    '\\begin{equation} a = b \\tag{\\text{A}} \\label{e1} \\end{equation}',
+    '\\begin{equation*} c = d \\tag{B} \\label{e2} \\end{equation*}',
+    '\\begin{multline*} e \\\\ f \\tag{\\text{M}} \\label{e3} \\end{multline*}',
+    '\\begin{equation} g = h \\\\nonumber \\label{e4} \\end{equation}',
+    '\\begin{align}',
+    '  x &= 1 \\tag{\\text{T}} \\label{e5} \\\\',
+    '  y &= 2 \\\\[6pt]',
+    '\\end{align}',
+    '\\begin{eqnarray}',
+    '  \\text{A \\& B} & = & \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix} \\label{e6}',
+    '\\end{eqnarray}',
+    '\\end{document}',
+  ].join('\n');
+  const s = scan(src);
+  const n = number(src, s);
+  assert.deepEqual(Object.fromEntries([...n.labels].map(([k, v]) => [k, v.text])), {
+    e1: 'A', e2: 'B', e3: 'M', e4: '1', e5: 'T', e6: '3',
+  });
+  const align = s.tokens.find((t) => t.type === 'math' && t.env === 'align');
+  assert.deepEqual([...align.tex.matchAll(/\\tag\{(\d+)\}/g)].map((m) => m[1]), ['2']);
+  const eqna = s.tokens.find((t) => t.type === 'math' && t.env === 'eqnarray');
+  assert.match(eqna.tex, /A \\& B/);
+  assert.match(eqna.tex, /1 & 2/);
+  assert.equal(splitRows('a \\\\[6pt] b \\\\*[4pt]\n').length, 3);
+  assert.equal(splitRows('\\end{x} a \\\\ b').length, 2);
+});
+
+test('\\input safety: prototype names, repeated includes, and metaSig invalidation', () => {
+  const tbl = '\\begin{table}\\caption{T}\\begin{tabular}{l}a\\end{tabular}\\end{table}';
+  const src = '\\begin{document}\n\\input{constructor}\n\\input{t}\n\\input{t}\n\\end{document}';
+  const s = scan(src);
+  number(src, s, { t: tbl });
+  const ins = s.tokens.filter((t) => t.type === 'input');
+  assert.equal(ins[0].sub, null);
+  assert.equal(ins[1].sub.tokens.find((u) => u.kind === 'caption').num, '1');
+  assert.equal(ins[2].sub.tokens.find((u) => u.kind === 'caption').num, '2');
+
+  const frag = '\\st{x}';
+  const d1 = '\\begin{document}\n\\input{f}\n\\end{document}';
+  const d2 = '\\newcommand{\\st}{s.t.}\n\\begin{document}\n\\input{f}\n\\end{document}';
+  const s1 = scan(d1), s2 = scan(d2);
+  number(d1, s1, { f: frag });
+  number(d2, s2, { f: frag });
+  assert.equal(s1.tokens.find((t) => t.type === 'input').sub.tokens[0].kind, 'strike');
+  assert.equal(s2.tokens.find((t) => t.type === 'input').sub.tokens[0].type, 'cs');
+});
+
+test('appendix restore, \\counterwithin*, \\numberwithin clearing \\the, \\subcaption, \\captionof', () => {
+  const src = [
+    '\\renewcommand{\\thesection}{\\Roman{section}}',
+    '\\renewcommand{\\theequation}{S\\arabic{equation}}',
+    '\\counterwithin*{equation}{section}',
+    '\\begin{document}',
+    '\\section{One}\\label{s1}',
+    '\\begin{equation}a\\label{eq1}\\end{equation}',
+    '\\begin{subappendices}',
+    '\\section{App}\\label{a1}',
+    '\\end{subappendices}',
+    '\\section{Two}\\label{s2}',
+    '\\begin{equation}b\\label{eq2}\\end{equation}',
+    '\\numberwithin{equation}{section}',
+    '\\renewcommand{\\theequation}[1]{#1}',
+    '\\begin{equation}c\\label{eq3}\\end{equation}',
+    '\\begin{figure}',
+    '  \\caption{Main}',
+    '  \\begin{minipage}{0.4\\textwidth}\\subcaption{Sub}\\label{sub}\\end{minipage}',
+    '  \\captionof{listing}{Code}',
+    '  \\label{main}',
+    '\\end{figure}',
+    '\\end{document}',
+  ].join('\n');
+  const s = scan(src);
+  const n = number(src, s);
+  assert.deepEqual(Object.fromEntries([...n.labels].map(([k, v]) => [k, v.text])), {
+    s1: 'I', eq1: 'S1', a1: 'A', s2: 'II', eq2: 'S1', eq3: 'II.2', sub: '1a', main: '1',
+  });
+  assert.equal(n.labels.get('s2').name, 'Section');
+  const listingCap = s.tokens.find((t) => t.name === 'captionof');
+  assert.equal(listingCap.num, undefined);
+});
+
+test('scanner edge cases: RAW_ARGS, ENV_ARGS, verb in braces/scope, color parity, preamble cleanup', () => {
+  const src = [
+    '\\newcommand{\\foo}{old}',
+    '\\renewcommand{\\foo}[1]{\\textbf{#1}}',
+    '\\newcommand{\\opt}[2][X]{#1 + #2 + ##1 + #0}',
+    '\\newcommand{\\vecp}[2]{\\begin{pmatrix}#1 \\\\ #2\\end{pmatrix}}',
+    '\\newcommand{\\price}{$1 \\$ & 2$}',
+    '\\newenvironment{myenv}{\\relax}{\\renewcommand{\\thesection}{BAD}}',
+    '\\definecolor{c1}{HTML}{112233}',
+    '\\providecolor{c1}{HTML}{FFFFFF}',
+    '\\\\newcommand{\\ghost}{no}',
+    '\\title@internal{No}',
+    '\\begin{document}',
+    '\\vspace{1em} [note]\\setcounter{table}{0} [x]',
+    '\\begin{subfigure}[t][4cm]{0.45\\textwidth}\\end{subfigure}',
+    '\\begin{multicols}{2}[Heading]\\end{multicols}',
+    '\\textbf{a \\verb|}| b \\begin{verbatim} } \\end{verbatim} c}',
+    '\\\\{\\color{c1} red \\verb|}| end}',
+    '\\end{document}',
+  ].join('\n');
+  const s = scan(src);
+  assert.equal(s.meta.textMacros.foo, undefined);
+  assert.ok(s.meta.wrapMacros.foo);
+  assert.equal(s.meta.defs.find((d) => d.name === '\\opt').tex, '{\\opt}[1]{X + #1 + ##1 + #0}');
+  assert.equal(s.meta.rowMacros.vecp, undefined);
+  assert.equal(s.meta.rowMacros.price, undefined);
+  assert.equal(s.meta.the.section, undefined);
+  assert.equal(s.meta.textMacros.ghost, undefined);
+  assert.equal(s.meta.title, null);
+
+  const vsp = s.tokens.find((t) => t.name === 'vspace');
+  assert.equal(src.slice(vsp.from, vsp.to), '\\vspace{1em}');
+  const sc2 = s.tokens.find((t) => t.name === 'setcounter');
+  assert.equal(src.slice(sc2.from, sc2.to), '\\setcounter{table}{0}');
+  assert.equal(sc2.target, 'table');
+
+  const subf = s.tokens.find((t) => t.type === 'begin' && t.env === 'subfigure');
+  assert.equal(subf.arg, '0.45\\textwidth');
+  const mc = s.tokens.find((t) => t.type === 'begin' && t.env === 'multicols');
+  assert.equal(src.slice(mc.from, mc.to), '\\begin{multicols}{2}');
+
+  const bf = s.tokens.find((t) => t.name === 'textbf');
+  assert.match(src.slice(bf.inner.from, bf.inner.to), /c$/);
+  const cs = s.tokens.find((t) => t.type === 'colorsw');
+  assert.equal(cs.color, '#112233');
+  assert.ok(cs.open && cs.close);
+  assert.equal(src.slice(cs.open.from, cs.close.to), '{\\color{c1} red \\verb|}| end}');
+
+  // matchBracket skips % comments and bails on CRLF/indented blank lines; skipSpace handles CRLF
+  const s3 = scan('\\section[a % ]\nb]\r\n{Title}\r\n\\section[unclosed\r\n  \r\n] next', { fragment: true });
+  const secs = s3.tokens.filter((t) => t.type === 'section');
+  assert.equal(secs.length, 1);
+  assert.equal(secs[0].opt, 'a % ]\nb');
+});

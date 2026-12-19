@@ -29,7 +29,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
 .cm-editor .cm-line {
   padding: 0 2px 0 calc(6px + var(--tv-pad, 0px) + var(--tv-indent, 0) * 1.9em + var(--tv-bar, 0) * 15px);
 }
-.cm-editor .cm-line:has(> br:only-child) { line-height: 0.85; }
+.cm-editor .cm-line:where(:not(.tv-src-line, .tv-pre)):has(> br:only-child) { line-height: 0.85; }
 /* prose wrapping: spaces at a wrap point hang instead of starting the next line */
 .tv-visual-mode .cm-content.cm-lineWrapping { white-space: pre-wrap; }
 .cm-editor .cm-cursor { border-left: 1.5px solid var(--vscode-editorCursor-foreground, var(--tv-fg)); }
@@ -37,10 +37,10 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
 .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--tv-sel); }
 
 /* ---------- source line numbers, in the margin (lines.js puts each beside the row its line begins on) */
-.tv-numbered .cm-content { padding-left: 42px; }
-.tv-numbered.tv-wide-numbered .cm-content { padding-left: 52px; }
-.tv-numbered.tv-diff-numbered .cm-content { padding-left: 76px; }
-.tv-numbered.tv-diff-numbered.tv-wide-numbered .cm-content { padding-left: 96px; }
+.tv-numbered .cm-content { padding-left: calc(2.625 * var(--tv-size)); }
+.tv-numbered.tv-wide-numbered .cm-content { padding-left: calc(3.25 * var(--tv-size)); }
+.tv-numbered.tv-diff-numbered .cm-content { padding-left: calc(4.75 * var(--tv-size)); }
+.tv-numbered.tv-diff-numbered.tv-wide-numbered .cm-content { padding-left: calc(6 * var(--tv-size)); }
 .tv-linenos { pointer-events: none; }
 .tv-lineno, .tv-lineno-old {
   transform: translate(-100%, -50%); white-space: nowrap; user-select: none;
@@ -97,7 +97,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--tv-rule)); border-radius: 5px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14); font-size: 16px; max-width: 80vw; overflow-x: auto;
 }
-.cm-editor .cm-tooltip.tv-math-tip { z-index: 50; }
+.cm-editor .cm-tooltip.tv-math-tip { z-index: 510; }
 .cm-editor .cm-tooltip.cm-tooltip-autocomplete {
   background: var(--vscode-editorSuggestWidget-background, var(--tv-bg));
   color: var(--vscode-editorSuggestWidget-foreground, var(--tv-fg));
@@ -166,7 +166,6 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
 .cm-line.tv-li-first { text-indent: -1.9em; }
 .tv-bullet { display: inline-block; min-width: 1.9em; text-indent: 0; box-sizing: border-box; padding-right: 0.35em; }
 .tv-bullet:not(.tv-bullet-custom) { text-align: right; padding-right: 0.55em; }
-.tv-li-first .tv-cs { text-indent: 0; }
 .cm-line.tv-quote { --tv-pad: 2em; padding-right: 2em; }
 
 /* ---------- floats, tables, bibliography */
@@ -273,7 +272,7 @@ del.tv-del-sep { margin-right: 0.28em; }             /* words replaced: the spac
 .tv-chgbar-mod { background-color: var(--tv-changed); }
 /* per-change Revert popover */
 .cm-editor .cm-tooltip.tv-chg-tip {
-  z-index: 60; padding: 4px 6px;
+  z-index: 520; padding: 4px 6px;
   background: var(--vscode-editorHoverWidget-background, var(--tv-bg));
   color: var(--vscode-editorHoverWidget-foreground, var(--tv-fg));
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--tv-rule)); border-radius: 5px;

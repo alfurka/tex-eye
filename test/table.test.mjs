@@ -90,3 +90,84 @@ test('rows that a macro of the document writes: each call a row, each argument a
   assert.ok(html.includes('data-add="\\trow{}{}{}"'));
   assert.equal(tabularModel(src).rows.length, 2, 'without the macros the table is read as it was');
 });
+
+test('column specs: cap repeats, zero repeats, and immediate brace args', () => {
+  const huge = tabularModel('\\begin{tabular}{*{999999}{l}}\na \\\\\n\\end{tabular}');
+  assert.equal(huge.cols.length, 256);
+  const zero = tabularModel('\\begin{tabular}{*{0}{l}c}\na \\\\\n\\end{tabular}');
+  assert.deepEqual(zero.cols, ['center']);
+  const spaced = tabularModel('\\begin{tabular}{@ l p {3cm} c}\na & b & c \\\\\n\\end{tabular}');
+  assert.deepEqual(spaced.cols, ['left', 'para', 'center']);
+});
+
+test('modelOf: header whitespace, math delimiters, stray braces, booktabs rules, and \\verb in cells', () => {
+  const spaced = '\\begin{tabularx} {\\textwidth} [t] {l X}\nA & B \\\\\n\\end{tabularx}';
+  const sm = tabularModel(spaced);
+  assert.deepEqual(sm.cols, ['left', 'para']);
+  assert.deepEqual(cellsOf(spaced), [['A', 'B']]);
+
+  const mathSrc = [
+    '\\begin{tabular}{ll}',
+    '$$a & b$$ & $\\$5 & x$ \\\\',
+    '\\(u & v\\) & \\[p & q \\\\ r & s\\] \\\\',
+    'a} & \\verb|50%| \\\\',
+    '\\cmidrule[0.5pt](lr){1-2}',
+    '\\specialrule{1pt}{2pt}{3pt}',
+    '{Header} & Val',
+    '% \\bottomrule',
+    '\\end{tabular}',
+  ].join('\n');
+  const mm = tabularModel(mathSrc);
+  assert.deepEqual(cellsOf(mathSrc), [
+    ['$$a & b$$', '$\\$5 & x$'],
+    ['\\(u & v\\)', '\\[p & q \\\\ r & s\\]'],
+    ['a}', '\\verb|50%|'],
+    ['{Header}', 'Val'],
+  ]);
+  assert.equal(mm.rows[3].rule, 'light');
+  assert.equal(mm.bottom, null, 'commented \\bottomrule is ignored');
+
+  const notEnd = '\\begin{tabular}{ll}\na & b\\bottomrule \\\\\nc & d\\bottomrule % note\n\\end{tabular}';
+  const nm = tabularModel(notEnd);
+  assert.equal(cellsOf(notEnd)[0][1], 'b\\bottomrule', 'RULE_END_RE does not run on rows ending in \\\\');
+  assert.equal(cellsOf(notEnd)[1][1], 'd');
+  assert.equal(nm.bottom, 'heavy');
+});
+
+test('row macros: escapes, comments, \\verb, and editable empty first cell', () => {
+  const macros = {
+    trow: { n: 2, body: '#1 & #2 \\\\' },
+    esc: { n: 1, body: '\\#1 & ##1 & #0 & #1 \\\\' },
+  };
+  const src = [
+    '\\begin{tabular}{ll}',
+    '\\toprule',
+    '\\trow{}{b}',
+    'x & y \\\\trow{no}{no} \\\\\\trow{p}{q}',
+    '\\verb|\\trow{no}{no}| & z \\\\',
+    '50\\% \\trow{ok}{yes}',
+    '50\\\\% \\trow{no}{no}',
+    '\\verb|%| \\trow{after}{verb}',
+    '\\bottomrule',
+    '\\end{tabular}',
+  ].join('\n');
+  const m = tabularModel(src, macros);
+  const c0 = m.rows[0].cells[0];
+  assert.notEqual(c0.from, null, 'empty first cell of \\trow{}{b} is editable');
+  assert.equal(src.slice(0, c0.from) + 'a' + src.slice(c0.to), src.replace('\\trow{}{b}', '\\trow{a}{b}'));
+  assert.deepEqual(m.rows.map((r) => r.cells.map((c) => c.tex ?? src.slice(c.from, c.to))), [
+    ['', 'b'],
+    ['x', 'y'],
+    ['trow{no}{no}'],
+    ['p', 'q'],
+    ['\\verb|\\trow{no}{no}|', 'z'],
+    ['50\\% ok', 'yes'],
+    ['50'],
+    ['\\verb|%| after', 'verb'],
+  ]);
+
+  const escSrc = '\\begin{tabular}{llll}\n\\esc{val}\n\\end{tabular}';
+  const em = tabularModel(escSrc, macros);
+  assert.deepEqual(em.rows[0].cells.map((c) => c.tex), ['\\#1', '#1', '#0', 'val']);
+  assert.equal(escSrc.slice(em.rows[0].cells[3].from, em.rows[0].cells[3].to), 'val');
+});

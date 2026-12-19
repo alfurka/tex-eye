@@ -3,8 +3,8 @@
 import { Decoration, WidgetType, EditorView, showTooltip } from '@codemirror/view';
 import { StateField, StateEffect } from '@codemirror/state';
 import { scan, number, softBreaks, LIST_ENVS, HIDE, HIDE_RAW, FLOATS, SUBFLOATS } from './latex.js';
-import { renderMath, texToHtml, tabularHtml, titleHtml, inputHtml, referencesHtml, macroHtml, wrapParts, setMacros, esc, withGlue, isMathError, colorAttrs } from './render.js';
-import { TikzWidget } from './tikz.js';
+import { renderMath, texToHtml, tabularHtml, titleHtml, inputHtml, referencesHtml, macroHtml, wrapParts, setMacros, esc, withGlue, isMathError, colorAttrs, renderGen } from './render.js';
+import { TikzWidget, tikzRefresh } from './tikz.js';
 import { FigureWidget } from './figures.js';
 
 // ------------------------------------------------------------------ state
@@ -43,22 +43,90 @@ export const modeField = StateField.define({
   },
 });
 
-function parse(state) {
-  const text = state.doc.toString();
+const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
+
+function sameRecord(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+function precompute(sc) {
+  const thmRanges = [], listRanges = [], floatRanges = [], floatSubs = [];
+  const thmOpenPos = new Set(), thmClosePos = new Set();
+  const openFloats = [];
+  for (const e of sc.envs) {
+    while (openFloats.length && openFloats[openFloats.length - 1].env.to <= e.from) openFloats.pop();
+    if (e.begin.thm) {
+      thmRanges.push([e.from, e.to]);
+      if (e.begin.opt) {
+        thmOpenPos.add(e.begin.opt.from);
+        thmClosePos.add(e.begin.opt.to - 1);
+      }
+    }
+    if (LIST_ENVS.has(e.name)) listRanges.push([e.from, e.to]);
+    if (FLOATS[e.name]) {
+      floatRanges.push([e.from, e.to]);
+      const g = { env: e, subs: [] };
+      openFloats.push(g);
+      floatSubs.push(g);
+    } else if (SUBFLOATS.has(e.name)) {
+      for (const f of openFloats) if (e.from > f.env.from && e.to < f.env.to) f.subs.push(e);
+    }
+  }
+  const subfloatGroups = floatSubs.filter((g) => g.subs.length >= 2);
+  const hasMaketitle = sc.tokens.some((t) => t.type === 'maketitle');
+  const macroMetaSig = JSON.stringify([sc.meta.rowMacros, sc.meta.textMacros, sc.meta.crefNames]);
+  return { thmRanges, listRanges, floatRanges, subfloatGroups, thmOpenPos, thmClosePos, hasMaketitle, macroMetaSig };
+}
+
+function makeLabelSig(num) {
+  let s = '';
+  for (const [k, v] of num.labels) s += k + '=' + (v.text == null ? '' : v.text) + ':' + (v.name || '') + ';';
+  for (const [k, v] of num.bibitems) s += '!' + k + '=' + (v || '') + ';';
+  return s;
+}
+
+function parse(state, prev, prevExt) {
   const ext = state.field(externalField);
-  const sc = scan(text, { rootPreamble: ext.rootPreamble });
-  const num = number(text, sc, ext.inputs || {});
-  setMacros(sc.meta.defs, sc.meta);
+  const reuseScan = !!(prev && prevExt && ext.rootPreamble === prevExt.rootPreamble);
+  const reuseNum = reuseScan && sameRecord(ext.inputs, prevExt.inputs);
+  let text = null;
+  let sc, flow, pre;
+  if (reuseScan) {
+    sc = prev.sc; flow = prev.flow; pre = prev.pre;
+  } else {
+    text = state.doc.toString();
+    sc = scan(text, { rootPreamble: ext.rootPreamble });
+    setMacros(sc.meta.defs, sc.meta);
+    // the line breaks that are a space to TeX; an environment the view does not know keeps its lines
+    flow = softBreaks(text, sc, (e) => envKind(e.name, e.begin) === 'other');
+    pre = precompute(sc);
+  }
+  let num, labelSig;
+  if (reuseNum) {
+    num = prev.num; labelSig = prev.labelSig;
+  } else {
+    if (text === null) text = state.doc.toString();
+    num = number(text, sc, ext.inputs || {});
+    labelSig = makeLabelSig(num);
+  }
   const ctx = makeCtx(sc, num, ext);
-  // the line breaks that are a space to TeX; an environment the view does not know keeps its lines
-  const flow = softBreaks(text, sc, (e) => envKind(e.name, e.begin) === 'other');
-  return { sc, num, ctx, flow };
+  return { sc, num, ctx, flow, pre, labelSig };
 }
 
 export const parseField = StateField.define({
-  create: parse,
+  create: (state) => parse(state, null, null),
   update(v, tr) {
-    if (tr.docChanged || tr.startState.field(externalField) !== tr.state.field(externalField)) return parse(tr.state);
+    const prevExt = tr.startState.field(externalField);
+    const ext = tr.state.field(externalField);
+    if (tr.docChanged || ext.gen !== prevExt.gen) return parse(tr.state, tr.docChanged ? null : v, prevExt);
     return v;
   },
 });
@@ -66,10 +134,12 @@ export const parseField = StateField.define({
 // ------------------------------------------------------------------ references and citations
 
 const CREF_SHORT = { Equation: 'eq.', Figure: 'fig.' };
+const UNESC = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
+const htmlToText = (html) => html.replace(/<[^>]+>/g, '').replace(/&(?:amp|lt|gt|quot|#39);/g, (m) => UNESC[m]);
 
 function makeCtx(sc, num, ext) {
   const bibInfo = (key) => {
-    const b = ext.bib[key];
+    const b = has(ext.bib, key) ? ext.bib[key] : null;
     if (b) return b;
     const label = num.bibitems.get(key);
     if (label) {
@@ -85,7 +155,7 @@ function makeCtx(sc, num, ext) {
       let missing = false;
       const parts = t.keys.map((k) => {
         const l = num.labels.get(k);
-        const txt = l && l.text != null ? l.text : ext.aux[k];
+        const txt = l && l.text != null ? l.text : (has(ext.aux, k) ? ext.aux[k] : null);
         if (txt == null) { missing = true; return k; }
         if (t.name === 'eqref') return '(' + txt + ')';
         if (t.name === 'cref' || t.name === 'Cref' || t.name === 'autoref') {
@@ -114,7 +184,7 @@ function makeCtx(sc, num, ext) {
         const a = texToHtml(b.a, { meta: sc.meta }), y = esc(b.y);
         switch (base) {
           case 'citet': case 'cite': case 'textcite':
-            return `${a} (${y}${t.post && t.keys.length === 1 ? ', ' + texToHtml(t.post) : ''})`;
+            return `${a} (${y}${t.post && t.keys.length === 1 ? ', ' + texToHtml(t.post, { meta: sc.meta }) : ''})`;
           case 'citeauthor': return a;
           case 'citeyear': case 'citeyearpar': return y;
           case 'citealt': return `${a} ${y}`;
@@ -123,20 +193,20 @@ function makeCtx(sc, num, ext) {
       });
       const textual = base === 'citet' || base === 'cite' || base === 'textcite';
       let html = items.join('; ');
-      if (!textual && t.post) html += ', ' + texToHtml(t.post);
-      if (t.pre) html = texToHtml(t.pre) + ' ' + html;
+      if (!textual && t.post) html += ', ' + texToHtml(t.post, { meta: sc.meta });
+      if (t.pre) html = texToHtml(t.pre, { meta: sc.meta }) + ' ' + html;
       if (paren) html = '(' + html + ')';
       return { html, missing };
     },
-    citeText: (t) => ctx.citeInfo(t).html.replace(/<[^>]+>/g, ''),
+    citeText: (t) => htmlToText(ctx.citeInfo(t).html),
     /** The list \\bibliography / \\printbibliography prints: the cited entries of the .bib files. */
     referencesHtml() {
       const keys = num.cited;                     // also the \\cite's in files the document \\input's
       const all = keys.has('*');
       const entries = [];
-      for (const k of all ? Object.keys(ext.bib) : keys) if (ext.bib[k] && ext.bib[k].r) entries.push({ key: k, r: ext.bib[k].r });
+      for (const k of all ? Object.keys(ext.bib) : keys) if (has(ext.bib, k) && ext.bib[k] && ext.bib[k].r) entries.push({ key: k, r: ext.bib[k].r });
       if (!entries.length) return null;
-      const sig = ext.gen + '|' + entries.map((e) => e.key).join(',');
+      const sig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}|${entries.map((e) => e.key).join(',')}`;
       if (refsCache.sig !== sig) { refsCache.sig = sig; refsCache.html = referencesHtml(entries, { meta: sc.meta }); }
       return refsCache.html;
     },
@@ -153,8 +223,7 @@ class HtmlWidget extends WidgetType {
     this.html = html; this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
   }
   eq(o) {
-    return o.html === this.html && o.cls === this.cls && o.tag === this.tag &&
-      JSON.stringify(o.attrs) === JSON.stringify(this.attrs);
+    return o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
   }
   toDOM() {
     const el = document.createElement(this.tag);
@@ -178,14 +247,7 @@ class PreambleWidget extends WidgetType {
     b.textContent = this.open ? '▾ Preamble — click to collapse' : `▸ Preamble · ${this.lines} lines`;
     b.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      const { sc } = view.state.field(parseField);
-      const open = !this.open;
-      const spec = { effects: setMode.of({ preambleOpen: open }) };
-      // folding takes the cursor out of the preamble, to a place where it opens nothing (the first
-      // line of the body is usually \maketitle)
-      if (!open && view.state.selection.main.head < sc.bodyFrom) spec.selection = { anchor: neutralPos(view.state) };
-      view.dispatch(spec);
-      view.focus();
+      togglePreamble(view, !this.open);
     });
     el.appendChild(b);
     return el;
@@ -203,6 +265,7 @@ class PreambleWidget extends WidgetType {
 
 /** Where the table drawn in `wrap` comes from: { kind: 'doc', base } or { kind: 'input', path, src }. */
 function tableOrigin(view, wrap) {
+  if (!wrap || !wrap.isConnected) return null;
   const pos = view.posAtDOM(wrap);
   const { sc } = view.state.field(parseField);
   const ext = view.state.field(externalField);
@@ -212,7 +275,7 @@ function tableOrigin(view, wrap) {
   for (let k = lo; k < sc.tokens.length && sc.tokens[k].from <= lineTo; k++) {
     const t = sc.tokens[k];
     if (t.type === 'tabular') return { kind: 'doc', base: t.from, pos };
-    if (t.type === 'input' && ext.inputs && ext.inputs[t.path] != null) return { kind: 'input', path: t.path, src: ext.inputs[t.path], pos };
+    if (t.type === 'input' && has(ext.inputs, t.path) && ext.inputs[t.path] != null) return { kind: 'input', path: t.path, src: ext.inputs[t.path], pos };
   }
   return null;
 }
@@ -226,14 +289,16 @@ function cellSource(view, origin, td) {
 }
 
 /** Replace [from, to) of the table's text (offsets as in data-c / data-end). */
-function applyTableEdit(view, origin, from, to, insert) {
+function applyTableEdit(view, origin, from, to, insert, expect = null) {
   if (origin.kind === 'doc') {
     view.dispatch({ changes: { from: origin.base + from, to: origin.base + to, insert }, userEvent: 'input' });
     return;
   }
   // a table kept in another file: the host writes it there; show the result right away
+  const cur = origin.src.slice(from, to);
+  if (expect != null && cur !== expect) return;
   const next = origin.src.slice(0, from) + insert + origin.src.slice(to);
-  hostPost(view, { type: 'editInput', path: origin.path, from, to, insert, expect: origin.src.slice(from, to) });
+  hostPost(view, { type: 'editInput', path: origin.path, from, to, insert, expect: expect != null ? expect : cur });
   const inputs = Object.assign({}, view.state.field(externalField).inputs, { [origin.path]: next });
   view.dispatch({ effects: setExternal.of({ inputs }) });
 }
@@ -255,38 +320,49 @@ function cellAt(wrap, ti, r, c) {
 }
 
 /** Commit `value` into a cell. `then` (optional) names the cell to open next: { ti, r, c }. */
-export function commitCell(view, wrap, td, value, then) {
+export function commitCell(view, wrap, td, value, then, expect = null) {
   const origin = tableOrigin(view, wrap);
-  if (!origin) return;
+  if (!origin) { if (then) view.focus(); return; }
   const [from, to] = cellRange(td);
   const old = cellSource(view, origin, td);
+  const base = expect != null ? expect : old;
+  const crlf = origin.kind === 'input' ? origin.src.includes('\r\n') : base.includes('\r\n');
+  const baseNorm = base.includes('\r\n') ? base.replace(/\r\n/g, '\n') : base;
   // a cell keeps the line breaks of its source; a blank line would end the paragraph, which a cell cannot hold
-  value = value.replace(/[ \t]*\n(?:[ \t]*\n)+/g, '\n').trim();
-  if (value !== old) {
+  value = value.replace(/\r\n?/g, '\n').replace(/[ \t]*\n(?:[ \t]*\n)+/g, '\n').trim();
+  if (value !== baseNorm) {
+    if (expect != null && old !== expect) {
+      if (then) view.focus();
+      return;
+    }
+    const ins = crlf ? value.replace(/\n/g, '\r\n') : value;
     // keep the source readable when text lands in a cell that was empty
     const text = origin.kind === 'doc' ? view.state.doc.sliceString(origin.base + to, origin.base + to + 1) : origin.src.slice(to, to + 1);
-    const pad = from === to && value && (text === '&' || text === '\\') ? ' ' : '';
-    applyTableEdit(view, origin, from, to, value + pad);
+    const pad = from === to && ins && (text === '&' || text === '\\') ? ' ' : '';
+    applyTableEdit(view, origin, from, to, ins + pad, base);
   }
   if (then) requestAnimationFrame(() => {
     const td2 = cellAt(findTableWrap(view, origin), then.ti, then.r, then.c);
     if (td2) editCell(view, td2.closest('.tv-tablewrap'), td2);
+    else view.focus();
   });
 }
 
 /** Add an empty row under the row of `td` and start typing in it. */
 function addRowBelow(view, wrap, td) {
   const origin = tableOrigin(view, wrap);
-  const tr = td.parentElement;
-  if (!origin || tr.dataset.end == null) return;
+  const tr = td && td.parentElement;
+  if (!origin || !tr || tr.dataset.end == null) { view.focus(); return; }
   const at = Number(tr.dataset.end), n = Math.max(1, Number(tr.dataset.n) || tr.cells.length);
   const table = td.closest('table');
   const ti = [...wrap.querySelectorAll('table.tv-table')].indexOf(table), r = tr.rowIndex;
+  const nl = origin.kind === 'input' && origin.src.includes('\r\n') ? '\r\n' : '\n';
   // under a row that a macro of the document writes (\trow{…}{…}{…}), another call of it
-  applyTableEdit(view, origin, at, at, '\n' + (tr.dataset.add || new Array(n).fill('').join(' & ') + ' \\\\'));
+  applyTableEdit(view, origin, at, at, nl + (tr.dataset.add || new Array(n).fill('').join(' & ') + ' \\\\'), '');
   requestAnimationFrame(() => {
     const td2 = cellAt(findTableWrap(view, origin), ti, r + 1, 0);
     if (td2) editCell(view, td2.closest('.tv-tablewrap'), td2);
+    else view.focus();
   });
 }
 
@@ -332,8 +408,12 @@ export function editCell(view, wrap, td) {
     const value = inp.value;
     td.classList.remove('tv-cell-editing');
     td.innerHTML = shown;
-    if (commit) commitCell(view, wrap, td, value, then);
-    else if (then) { const td2 = cellAt(wrap, then.ti, then.r, then.c); if (td2) editCell(view, wrap, td2); }
+    if (commit) commitCell(view, wrap, td, value, then, source);
+    else if (then) {
+      const td2 = cellAt(wrap, then.ti, then.r, then.c);
+      if (td2) editCell(view, wrap, td2);
+      else view.focus();
+    }
   };
   const rowCount = table.rows.length;
   const step = (dr, dc) => {
@@ -382,8 +462,7 @@ class TableWidget extends WidgetType {
     this.html = html; this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
   }
   eq(o) {
-    return o.html === this.html && o.cls === this.cls && o.tag === this.tag &&
-      JSON.stringify(o.attrs) === JSON.stringify(this.attrs);
+    return o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
   }
   toDOM(view) {
     const el = document.createElement(this.tag);
@@ -399,22 +478,31 @@ class TableWidget extends WidgetType {
     el.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || (e.target instanceof Element && e.target.closest('.tv-cell-input'))) return;
       const target = e.target instanceof Element ? e.target : null;
-      const origin = tableOrigin(view, el);
-      if (!origin || !target) return;
+      if (!target) return;
+      const wantsSource = !!(target.closest('[data-act="source"]') || e.metaKey || e.ctrlKey);
+      const td = wantsSource ? null : target.closest('td[data-c]');
+      const where = td && el.contains(td)
+        ? { ti: [...el.querySelectorAll('table.tv-table')].indexOf(td.closest('table')), r: td.parentElement.rowIndex, c: td.cellIndex }
+        : null;
       e.preventDefault();
-      const source = () => {
+      const open = view.dom.querySelector('.tv-cell-input');
+      const prevPos = el.isConnected ? view.posAtDOM(el) : null;
+      const openPos = open && open.isConnected ? view.posAtDOM(open) : Infinity;
+      const len0 = view.state.doc.length;
+      if (open) open.blur();                         // commits; may redraw this table or shift positions
+      const shifted = prevPos != null ? (openPos < prevPos ? prevPos + (view.state.doc.length - len0) : prevPos) : null;
+      const wrap = el.isConnected ? el : (shifted != null ? findTableWrap(view, { pos: shifted }) : null);
+      const origin = tableOrigin(view, wrap);
+      if (!origin) { if (open) view.focus(); return; }
+      if (wantsSource) {
         if (origin.kind === 'input') hostPost(view, { type: 'open', path: origin.path });
         else { view.dispatch({ selection: { anchor: origin.base + 1 }, scrollIntoView: true }); view.focus(); }
-      };
-      if (target.closest('[data-act="source"]') || e.metaKey || e.ctrlKey) { source(); return; }
-      const td = target.closest('td[data-c]');
-      if (!td || !el.contains(td)) return;
-      const where = { ti: [...el.querySelectorAll('table.tv-table')].indexOf(td.closest('table')), r: td.parentElement.rowIndex, c: td.cellIndex };
-      const open = view.dom.querySelector('.tv-cell-input');
-      if (open) open.blur();                         // commits; if it was in this table, the table is redrawn
-      const wrap = el.isConnected ? el : findTableWrap(view, origin);
+        return;
+      }
+      if (!where) { if (open) view.focus(); return; }
       const td2 = cellAt(wrap, where.ti, where.r, where.c);
       if (td2) editCell(view, wrap, td2);
+      else view.focus();
     });
     return el;
   }
@@ -491,18 +579,23 @@ const STYLE_CLASS = {
 export const HIDE_INLINE = Decoration.replace({});
 const HIDE_BLOCK = Decoration.replace({ block: true });
 const JOIN = Decoration.replace({ widget: new JoinWidget() });
+const THM_JOIN = Decoration.replace({ widget: new HtmlWidget(' ', 'tv-sym') });
 // CodeMirror measures its default line height by picking the first short plain-text .cm-line in
 // the viewport. Wrapping text on styled lines keeps it from mistaking a heading, note or abstract
 // line for body text, which would otherwise reset the height map and jump the scroll position.
 const STYLED_LINE = Decoration.mark({ tagName: 'span' });
 const OWN_LINE = /(^| )tv-(src-line|pre|comment-line|h)[ |]/;   // line classes (in a lineKey) that never run into their neighbours
+const SUB_GAP = /^(?:\s|%[^\n]*|\\hfill\b|\\\\(?:\*?\s*(?:\[[^\]]*\])?)?)*$/;
 const markCache = Object.create(null);
 const markDeco = (cls) => markCache[cls] || (markCache[cls] = Decoration.mark({ class: cls }));
 const colorCache = Object.create(null);
 const colorDeco = (a) => colorCache[a.class + a.style] || (colorCache[a.class + a.style] = Decoration.mark({ attributes: a }));
 const tableCache = new Map();
-let tableSig = null;        // the colors the cached tables were drawn with
+let tableSig = null;        // signature of state the cached tables were drawn with
+const bibTipCache = new Map();
+let bibTipSig = null;       // signature of state the cached .bib hover tooltips were drawn with
 const lastGood = new Map(); // display-math position -> last rendering that parsed, shown while a formula is mid-edit
+const decoMeta = new WeakMap(); // DecorationSet -> { preambleKey, checks } for selection-only skip
 
 function envKind(name, tok) {
   if (tok && tok.thm) return 'thm';
@@ -514,14 +607,53 @@ function envKind(name, tok) {
   return 'other';
 }
 
+function touchSel(sel, from, to) {
+  for (let i = 0; i < sel.length; i++) {
+    const r = sel[i];
+    if (r.empty) { if (r.head >= from && r.head <= to) return true; }
+    else if (r.from < to && r.to > from) return true;
+  }
+  return false;
+}
+
+function preambleState(state, sc, mode, focused) {
+  if (sc.bodyFrom <= 0) return { key: '', inside: false, part: null, pl: null };
+  const doc = state.doc;
+  const pl = doc.lineAt(Math.max(0, Math.min(doc.length, sc.bodyFrom - 1)));
+  const main = state.selection.main;
+  const sel = state.selection.ranges;
+  const inside = focused && main.head <= pl.to;
+  let part = null, partKey = '';
+  if (inside && !mode.preambleOpen && sel.length === 1) {
+    for (const k in sc.titleSrc) {
+      const s = sc.titleSrc[k];
+      if (s.to <= pl.from && main.from >= s.from && main.to <= s.to) { part = s; partKey = k; }
+    }
+  }
+  const key = part ? 'p:' + partKey : (mode.preambleOpen || inside ? 'o' : 'c');
+  return { key, inside, part, pl };
+}
+
+function sameTouch(state, meta) {
+  const { sc } = state.field(parseField);
+  const mode = state.field(modeField);
+  const focused = state.field(focusField);
+  if (preambleState(state, sc, mode, focused).key !== meta.preambleKey) return false;
+  const sel = state.selection.ranges;
+  const checks = meta.checks;
+  for (let i = 0; i < checks.length; i += 3) {
+    if (touchSel(sel, checks[i], checks[i + 1]) !== Boolean(checks[i + 2])) return false;
+  }
+  return true;
+}
+
 function build(state) {
   const mode = state.field(modeField);
   if (mode.source) return Decoration.none;
-  const { sc, ctx, flow } = state.field(parseField);
+  const { sc, ctx, flow, pre, labelSig } = state.field(parseField);
   const ext = state.field(externalField);
   const doc = state.doc;
   const sel = state.selection.ranges;
-  const main = state.selection.main;
   const joined = new Set();  // line breaks drawn as a space
 
   const marks = [];          // mark + line decorations
@@ -529,13 +661,11 @@ function build(state) {
   const lines = new Map();   // line.from -> { cls: [], indent, style }
 
   const focused = state.field(focusField);
+  const checks = [];
   const touch = (from, to) => {
-    if (!focused) return false;
-    for (const r of sel) {
-      if (r.empty) { if (r.head >= from && r.head <= to) return true; }
-      else if ((r.anchor > from && r.anchor < to) || (r.head > from && r.head < to)) return true;
-    }
-    return false;
+    const hit = focused && touchSel(sel, from, to);
+    if (focused) checks.push(from, to, hit ? 1 : 0);
+    return hit;
   };
   const mark = (from, to, cls) => { if (to > from) marks.push(markDeco(cls).range(from, to)); };
   // the color and background a token gives the text in [from, to)
@@ -561,15 +691,12 @@ function build(state) {
   };
   const next = (pos) => doc.sliceString(pos, pos + 1);
 
-  // Theorem ranges, so block widgets inside them can continue the margin bar.
-  const thmRanges = sc.envs.filter((e) => e.begin.thm).map((e) => [e.from, e.to]);
+  // Precomputed environment ranges (theorem bars, list depth, floats, maketitle).
+  const { thmRanges, listRanges, floatRanges, subfloatGroups, thmOpenPos, thmClosePos, hasMaketitle, macroMetaSig } = pre;
   const inThm = (pos) => thmRanges.some((r) => pos > r[0] && pos < r[1]);
-  const listRanges = sc.envs.filter((e) => LIST_ENVS.has(e.name)).map((e) => [e.from, e.to]);
   const listDepthAt = (pos) => listRanges.reduce((d, r) => d + (pos > r[0] && pos < r[1] ? 1 : 0), 0);
   const ctxClass = (pos) => (inThm(pos) ? ' tv-in-thm' : '');
   const ctxAttrs = (pos) => { const d = listDepthAt(pos); return d ? { style: `--tv-indent:${d}` } : null; };
-  const floatRanges = sc.envs.filter((e) => FLOATS[e.name]).map((e) => [e.from, e.to]);
-  const hasMaketitle = sc.tokens.some((t) => t.type === 'maketitle');   // only then is \\title{…} shown elsewhere
   const inFloat = (pos) => floatRanges.some((r) => pos > r[0] && pos < r[1]);
   const firstTokenAt = (pos) => {       // index of the first token starting at or after pos
     let lo = 0, hi = sc.tokens.length;
@@ -586,7 +713,10 @@ function build(state) {
     }
     return fs && fs !== 1 ? { style: `--tv-fs:${fs}` } : null;
   };
-  if (tableSig !== sc.meta.colorSig) { tableSig = sc.meta.colorSig; tableCache.clear(); }
+  const curTableSig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}|${macroMetaSig}|${labelSig}`;
+  if (tableSig !== curTableSig) { tableSig = curTableSig; tableCache.clear(); }
+  const curBibTipSig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}`;
+  if (bibTipSig !== curBibTipSig) { bibTipSig = curBibTipSig; bibTipCache.clear(); }
   const cachedTable = (key, make) => {
     let html = tableCache.get(key);
     if (html === undefined) {
@@ -598,19 +728,10 @@ function build(state) {
   };
 
   // ---- preamble
+  const preState = preambleState(state, sc, mode, focused);
   if (sc.bodyFrom > 0) {
-    const pl = doc.lineAt(Math.max(0, Math.min(doc.length, sc.bodyFrom - 1)));
-    const inside = focused && main.head <= pl.to;
+    const { inside, part, pl } = preState;
     const open = mode.preambleOpen || inside;
-    // The cursor in \title{…}, \author{…} or \date{…}, where a click on the title block puts it:
-    // only that command is shown, and the rest of the preamble stays folded.
-    let part = null;
-    if (inside && !mode.preambleOpen && sel.length === 1) {
-      for (const k in sc.titleSrc) {
-        const s = sc.titleSrc[k];
-        if (s.to <= pl.from && main.from >= s.from && main.to <= s.to) part = s;
-      }
-    }
     if (part) {
       const a = doc.lineAt(part.from), b = doc.lineAt(part.to);
       const chip = new PreambleWidget(pl.number, false);
@@ -641,21 +762,28 @@ function build(state) {
 
       case 'math': {
         skip = t.to;
-        const rev = touch(t.from, t.to);
         if (!t.display) {
           // Glue neighbouring punctuation to the formula so lines never break between them.
           let after = '';
           const tailSrc = doc.sliceString(t.to, t.to + 8);
           const gm = /^[^\s\\${}~%&#<>`]{1,6}(?=\s|$)/.exec(tailSrc) || /^[.,;:!?)\]]{1,3}/.exec(tailSrc);
           if (gm && !/''|--/.test(gm[0])) after = gm[0];
+          if (after && thmClosePos.size) {
+            for (let k = 0; k < after.length; k++) {
+              if (thmClosePos.has(t.to + k)) { after = after.slice(0, k); break; }
+            }
+          }
           let before = '';
           const pc = t.from > 0 ? doc.sliceString(t.from - 1, t.from) : '';
-          if ((pc === '(' || pc === '[') && (t.from < 2 || /\s/.test(doc.sliceString(t.from - 2, t.from - 1)))) before = pc;
+          if ((pc === '(' || pc === '[') && (t.from < 2 || /\s/.test(doc.sliceString(t.from - 2, t.from - 1)))) {
+            if (!thmOpenPos.has(t.from - 1)) before = pc;
+          }
           if (touch(t.from, t.to + Math.max(0, after.length - 1))) mark(t.from, t.to, 'tv-src tv-math-src');
           else widget(t.from - before.length, t.to + after.length, new HtmlWidget(withGlue(renderMath(t.tex, false), before, after), 'tv-math'));
           break;
         }
         const o = own(t.from, t.to);
+        const rev = touch(o ? o.from : t.from, o ? o.to : t.to);
         const html = renderMath(t.tex, true);
         let preview = html, stale = '';
         if (isMathError(html)) {
@@ -688,9 +816,16 @@ function build(state) {
         let o = own(t.from, t.to);
         if (!o) {
           // A table wrapped on its own line in \resizebox{…}{…}{\begin{tabular}…\end{tabular}} is still a block table.
-          const wrap = sc.tokens.find((u) => u.type === 'style' && u.inner && u.inner.from <= t.from && t.to <= u.inner.to &&
-            doc.lineAt(u.from).number === doc.lineAt(t.from).number &&
-            !/\S/.test(doc.sliceString(u.inner.from, t.from)) && !/\S/.test(doc.sliceString(t.to, u.inner.to)));
+          const lineStart = doc.lineAt(t.from).from;
+          let wrap = null;
+          for (let k = firstTokenAt(lineStart); k < sc.tokens.length && sc.tokens[k].from <= t.from; k++) {
+            const u = sc.tokens[k];
+            if (u.type === 'style' && u.inner && u.inner.from <= t.from && t.to <= u.inner.to &&
+                !/\S/.test(doc.sliceString(u.inner.from, t.from)) && !/\S/.test(doc.sliceString(t.to, u.inner.to))) {
+              wrap = u;
+              break;
+            }
+          }
           if (wrap) o = own(wrap.from, wrap.to);
         }
         if (!html) { eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line')); break; }
@@ -789,8 +924,14 @@ function build(state) {
         if (touch(t.from, t.to)) { mark(t.from, t.to, 'tv-src'); break; }
         const info = ctx.citeInfo(t);
         const refs = t.keys.map((k) => {
-          const r = ext.bib[k] && ext.bib[k].r;
-          return r ? texToHtml(r, { meta: sc.meta }).replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"') : null;
+          const r = has(ext.bib, k) && ext.bib[k] && ext.bib[k].r;
+          if (!r) return null;
+          let tip = bibTipCache.get(k);
+          if (tip === undefined) {
+            tip = htmlToText(texToHtml(r, { meta: sc.meta }));
+            bibTipCache.set(k, tip);
+          }
+          return tip;
         }).filter(Boolean);
         const title = refs.length ? refs.join('\n') + `\n\\${t.name}{${t.keys.join(',')}}` : `\\${t.name}{${t.keys.join(',')}}`;
         widget(t.from, t.to, new HtmlWidget(info.html, 'tv-cite' + (info.missing ? ' tv-missing' : ''), 'span', -1,
@@ -803,18 +944,18 @@ function build(state) {
         break;
       }
       case 'input': {
-        const src = ext.inputs ? ext.inputs[t.path] : null;
+        const src = has(ext.inputs, t.path) ? ext.inputs[t.path] : null;
         // the numbers its captions took are part of what is drawn
         const nums = t.sub ? t.sub.tokens.filter((u) => u.num && u.kind === 'caption').map((u) => u.num).join(',') : '';
         const html = src != null ? cachedTable(`\\input ${nums} ${src}`, () => inputHtml(src, ctx, t.sub)) : null;
-        const rev = touch(t.from, t.to);
         if (!html) {
-          if (rev) mark(t.from, t.to, 'tv-src');
+          if (touch(t.from, t.to)) mark(t.from, t.to, 'tv-src');
           else widget(t.from, t.to, new HtmlWidget('↳ ' + esc(t.path), 'tv-input', 'span', -1, { 'data-input': t.path, title: '⌘-click to open' }));
           break;
         }
         const attrs = Object.assign({ 'data-input': t.path }, sizeAt(t.from));
         const o = own(t.from, t.to);
+        const rev = touch(o ? o.from : t.from, o ? o.to : t.to);
         const est = 30 + src.split('\\\\').length * 26;
         if (!o) {
           if (rev) mark(t.from, t.to, 'tv-src');
@@ -873,7 +1014,7 @@ function build(state) {
               /^\s*(\\label\{[^{}]*\}\s*)*$/.test(doc.sliceString(headTo, hl.to))) {
             const nl = doc.line(hl.number + 1);
             if (nl.text.trim() !== '' && !/^\s*(\\begin\{|\\end\{|\\item\b|\\\[|\$\$)/.test(nl.text)) {
-              rep(hl.to, hl.to + 1, Decoration.replace({ widget: new HtmlWidget(' ', 'tv-sym') }));
+              rep(hl.to, hl.to + 1, THM_JOIN);
               joined.add(hl.to);
             }
           }
@@ -913,7 +1054,7 @@ function build(state) {
 
       case 'graphics': {
         const o = own(t.from, t.to);
-        if (touch(t.from, t.to)) { mark(t.from, t.to, 'tv-src'); break; }
+        if (touch(o ? o.from : t.from, o ? o.to : t.to)) { mark(t.from, t.to, 'tv-src'); break; }
         const w = new FigureWidget(t.path, t.opt, ext.baseUri, sc.meta.graphicsPaths, ext.assetGen, !!o);
         if (o) widget(o.from, o.to, w, true);
         else widget(t.from, t.to, w);
@@ -1025,31 +1166,37 @@ function build(state) {
     }
   }
 
-  // ---- subfigures: one row of images with their (a), (b) captions, unless the cursor is inside
-  for (const e of sc.envs) {
-    if (!FLOATS[e.name]) continue;
-    const subs = sc.envs.filter((x) => SUBFLOATS.has(x.name) && x.from > e.from && x.to < e.to);
-    if (subs.length < 2) continue;
-    const items = [];
-    for (const x of subs) {
-      let fig = null, caption = '', n = 0;
-      for (let k = firstTokenAt(x.from); k < sc.tokens.length && sc.tokens[k].from < x.to; k++) {
-        const u = sc.tokens[k];
-        if (u.type === 'graphics') { n++; fig = fig || new FigureWidget(u.path, u.opt, ext.baseUri, sc.meta.graphicsPaths, ext.assetGen, true); }
-        else if (u.type === 'tabular' || u.type === 'math' && u.display) n = 9;
-        else if (u.type === 'style' && u.kind === 'caption' && !caption) {
-          caption = (u.sub ? `<span class="tv-subcaption-label">${esc(u.sub)}</span> ` : '') + texToHtml(doc.sliceString(u.inner.from, u.inner.to), ctx);
+  // ---- subfigures: consecutive subfigures separated only by layout/whitespace/comments form a row
+  for (const g of subfloatGroups) {
+    const subs = g.subs;
+    let start = 0;
+    while (start < subs.length) {
+      let end = start + 1;
+      while (end < subs.length && SUB_GAP.test(doc.sliceString(subs[end - 1].to, subs[end].from))) end++;
+      const run = subs.slice(start, end);
+      start = end;
+      if (run.length < 2) continue;
+      const items = [];
+      for (const x of run) {
+        let fig = null, caption = '', n = 0;
+        for (let k = firstTokenAt(x.from); k < sc.tokens.length && sc.tokens[k].from < x.to; k++) {
+          const u = sc.tokens[k];
+          if (u.type === 'graphics') { n++; fig = fig || new FigureWidget(u.path, u.opt, ext.baseUri, sc.meta.graphicsPaths, ext.assetGen, true); }
+          else if (u.type === 'tabular' || u.type === 'math' && u.display) n = 9;
+          else if (u.type === 'style' && u.kind === 'caption' && !caption) {
+            caption = (u.sub ? `<span class="tv-subcaption-label">${esc(u.sub)}</span> ` : '') + texToHtml(doc.sliceString(u.inner.from, u.inner.to), ctx);
+          }
         }
+        if (n !== 1) { items.length = 0; break; }      // not a plain image per subfigure: leave it as lines
+        const m = /([\d.]*)\s*\\(?:textwidth|linewidth|columnwidth|hsize)/.exec(x.begin.arg || '');
+        const frac = m ? (m[1] === '' ? 1 : parseFloat(m[1])) : 1 / run.length;
+        items.push({ fig, caption, width: Math.round(Math.min(1, Math.max(0.1, frac)) * 980) / 10 });
       }
-      if (n !== 1) { items.length = 0; break; }      // not a plain image per subfigure: leave it as lines
-      const m = /([\d.]*)\s*\\(?:textwidth|linewidth|columnwidth|hsize)/.exec(x.begin.arg || '');
-      const frac = m ? (m[1] === '' ? 1 : parseFloat(m[1])) : 1 / subs.length;
-      items.push({ fig, caption, width: Math.round(Math.min(1, Math.max(0.1, frac)) * 980) / 10 });
+      if (!items.length) continue;
+      const a = own(run[0].from, run[0].begin.to), b = own(run[run.length - 1].end.from, run[run.length - 1].to);
+      if (!a || !b || touch(a.from, b.to)) continue;
+      widget(a.from, b.to, new SubRowWidget(items), true);
     }
-    if (!items.length) continue;
-    const a = own(subs[0].from, subs[0].begin.to), b = own(subs[subs.length - 1].end.from, subs[subs.length - 1].to);
-    if (!a || !b || touch(a.from, b.to)) continue;
-    widget(a.from, b.to, new SubRowWidget(items), true);
   }
 
   // ---- source indentation means nothing in the rendered view: hide it
@@ -1141,15 +1288,30 @@ function build(state) {
       if (l.to > l.from) out.push(STYLED_LINE.range(l.from, l.to));
     }
   }
-  return Decoration.set(out, true);
+  const deco = Decoration.set(out, true);
+  if (focused && deco !== Decoration.none) decoMeta.set(deco, { preambleKey: preState.key, checks });
+  return deco;
 }
 
 export const decoField = StateField.define({
   create: build,
   update(v, tr) {
-    if (tr.docChanged || tr.selection || tr.effects.length ||
-        tr.startState.field(parseField) !== tr.state.field(parseField)) return build(tr.state);
-    return v;
+    const prevExt = tr.startState.field(externalField);
+    const ext = tr.state.field(externalField);
+    const mode = tr.state.field(modeField);
+    const focused = tr.state.field(focusField);
+    if (tr.docChanged ||
+        tr.startState.field(parseField) !== tr.state.field(parseField) ||
+        tr.startState.field(modeField) !== mode ||
+        tr.startState.field(focusField) !== focused ||
+        prevExt.assetGen !== ext.assetGen ||
+        tr.effects.some((e) => e.is(tikzRefresh))) {
+      return build(tr.state);
+    }
+    if (!tr.selection || mode.source || !focused) return v;
+    const meta = decoMeta.get(v);
+    if (meta && sameTouch(tr.state, meta)) return v;
+    return build(tr.state);
   },
   provide: (f) => EditorView.decorations.from(f),
 });
@@ -1160,22 +1322,34 @@ function mathAt(state) {
   if (state.field(modeField).source || !state.field(focusField)) return null;
   const main = state.selection.main;
   if (!main.empty) return null;
-  const { sc } = state.field(parseField);
+  const tokens = state.field(parseField).sc.tokens;
   const p = main.head;
-  for (const t of sc.tokens) {
-    if (t.from > p) break;
-    if (t.type === 'math' && !t.display && t.to >= p) return t;
+  // Upper bound: first token starting strictly after p.
+  let lo = 0, hi = tokens.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (tokens[mid].from <= p) lo = mid + 1; else hi = mid; }
+  // Math tokens never contain nested tokens, so once a token starts before p no earlier math token can reach p.
+  let hit = null;
+  for (let k = lo - 1; k >= 0; k--) {
+    const t = tokens[k];
+    if (t.type === 'math' && !t.display && t.to >= p) hit = t;
+    if (t.from < p && (k === 0 || tokens[k - 1].from < t.from)) break;
   }
-  return null;
+  return hit;
 }
 
 export const mathTip = StateField.define({
   create: () => null,
   update(v, tr) {
-    if (!tr.docChanged && !tr.selection && !tr.effects.length) return v;
+    if (!tr.docChanged && !tr.selection &&
+        tr.startState.field(parseField) === tr.state.field(parseField) &&
+        tr.startState.field(modeField) === tr.state.field(modeField) &&
+        tr.startState.field(focusField) === tr.state.field(focusField)) return v;
     const t = mathAt(tr.state);
     if (!t || !t.tex.trim()) return null;
-    if (v && v.from === t.from) return { from: v.from, tex: t.tex, tooltip: v.tooltip };
+    if (v && v.from === t.from) {
+      if (v.tex === t.tex && v.gen === renderGen) return v;
+      return { from: v.from, tex: t.tex, gen: renderGen, tooltip: v.tooltip };
+    }
     const tooltip = {
       pos: t.from,
       above: true,
@@ -1186,8 +1360,10 @@ export const mathTip = StateField.define({
         let shown = null;
         const paint = (state) => {
           const cur = state.field(mathTip);
-          if (!cur || cur.tex === shown) return;
-          shown = cur.tex;
+          if (!cur) return;
+          const key = cur.gen + '\0' + cur.tex;
+          if (key === shown) return;
+          shown = key;
           const html = renderMath(cur.tex, false);
           // Mid-edit the formula is often unparsable: keep the last good rendering, dimmed.
           const bad = isMathError(html);
@@ -1198,10 +1374,27 @@ export const mathTip = StateField.define({
         return { dom, update(u) { paint(u.state); } };
       },
     };
-    return { from: t.from, tex: t.tex, tooltip };
+    return { from: t.from, tex: t.tex, gen: renderGen, tooltip };
   },
   provide: (f) => showTooltip.from(f, (v) => (v ? v.tooltip : null)),
 });
+
+/** Expand or collapse the preamble; collapsing moves the cursor out of it so it stays folded. */
+export function togglePreamble(view, targetOpen) {
+  const { sc } = view.state.field(parseField);
+  const mode = view.state.field(modeField);
+  const open = targetOpen != null
+    ? !!targetOpen
+    : preambleState(view.state, sc, mode, view.state.field(focusField)).key !== 'o';
+  const spec = { effects: setMode.of({ preambleOpen: open }) };
+  // folding takes the cursor out of the preamble, to a place where it opens nothing (the first
+  // line of the body is usually \maketitle)
+  if (!open && sc.bodyFrom > 0 && view.state.selection.main.head < sc.bodyFrom) {
+    spec.selection = { anchor: neutralPos(view.state) };
+  }
+  view.dispatch(spec);
+  view.focus();
+}
 
 /**
  * Where a part of the title block is written: inside \title{…}, \author{…} or \date{…}, or inside

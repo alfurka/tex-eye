@@ -7,7 +7,7 @@ import { diff, Change } from '@codemirror/merge';
 // A command with its backslash, a number with its decimal point, a word, a run of white space, or one other character.
 const TOKEN = /\\[a-zA-Z@]+\*?|\d+(?:[.,]\d+)*|[\p{L}\p{N}_]+|\s+|[^]/gu;
 const LINE = /[^\n]*\n|[^\n]+$/g;
-const PARA = /\n[ \t]*\n/;
+const PARA = /\n[ \t]*\r?\n/;
 // Only a short plain word may be absorbed into a surrounding rewrite; never punctuation, math ($), commands (\) or braces.
 const PLAIN_WORD = /^[\p{L}\p{N}'-]+$/u;
 const FIRST = 0x100, LAST = 0xd7ff;        // one character for each distinct piece, short of the surrogates
@@ -18,8 +18,8 @@ const FIRST = 0x100, LAST = 0xd7ff;        // one character for each distinct pi
  * that actually removed/changed text (or left when tied) without crossing a break.
  */
 function canonicalize(a, b, changes, skip, breaks) {
-  if (changes.length < 2) return changes;
-  const list = changes.map((c) => ({ fromA: c.fromA, toA: c.toA, fromB: c.fromB, toB: c.toB }));
+  if (!changes.length) return changes;
+  let cur = changes.map((c) => ({ fromA: c.fromA, toA: c.toA, fromB: c.fromB, toB: c.toB }));
   const movable = (lo, hi) => {
     let any = false;
     for (let i = lo; i < hi; i++) {
@@ -51,44 +51,54 @@ function canonicalize(a, b, changes, skip, breaks) {
     }
     return out;
   };
-  // Pass 1 (right-to-left): when only the right change touches the old/new side, pull the gap toward it.
-  for (let i = list.length - 1; i >= 1; i--) {
-    const p = list[i - 1], c = list[i], gapLen = c.fromA - p.toA;
-    if (!gapLen || !movable(p.toA, c.fromA)) continue;
-    const pDel = p.toA > p.fromA, pIns = p.toB > p.fromB, cDel = c.toA > c.fromA, cIns = c.toB > c.fromB;
-    if (!pDel && cDel && cIns) {
-      const at = findLast(b, b.slice(p.toB, c.fromB), p.toB, c.toB);
-      if (at >= 0) { p.toB = at; c.fromB = at + gapLen; }
-    } else if (!pIns && cIns && cDel) {
-      const at = findLast(a, a.slice(p.toA, c.fromA), p.toA, c.toA);
-      if (at >= 0) { p.toA = at; c.fromA = at + gapLen; }
+  // Drop any empty/untrimmed changes left by @codemirror/merge normalize() before shifting.
+  cur = compact(cur);
+  // Bounded fixpoint so secondary shifts unlocked by compact() or one-sided transitions converge idempotently.
+  for (let pass = 0; pass < 6 && cur.length > 1; pass++) {
+    let moved = false;
+    // Pass 1 (right-to-left): when only the right change touches the old/new side, pull the gap toward it.
+    for (let i = cur.length - 1; i >= 1; i--) {
+      const p = cur[i - 1], c = cur[i], gapLen = c.fromA - p.toA;
+      if (!gapLen || !movable(p.toA, c.fromA)) continue;
+      const pDel = p.toA > p.fromA, pIns = p.toB > p.fromB, cDel = c.toA > c.fromA, cIns = c.toB > c.fromB;
+      if (!pDel && cDel && cIns) {
+        const at = findLast(b, b.slice(p.toB, c.fromB), p.toB, c.toB);
+        if (at >= 0) { p.toB = at; c.fromB = at + gapLen; moved = true; }
+      } else if (!pIns && cIns && cDel) {
+        const at = findLast(a, a.slice(p.toA, c.fromA), p.toA, c.toA);
+        if (at >= 0) { p.toA = at; c.fromA = at + gapLen; moved = true; }
+      }
     }
+    if (moved) cur = compact(cur);
+    let movedLeft = false;
+    // Pass 2 (left-to-right): otherwise anchor gaps at their earliest occurrence so typing downstream never jumps them.
+    for (let i = 1; i < cur.length; i++) {
+      const p = cur[i - 1], c = cur[i], gapLen = c.fromA - p.toA;
+      if (!gapLen || !movable(p.toA, c.fromA)) continue;
+      const pDel = p.toA > p.fromA, pIns = p.toB > p.fromB, cDel = c.toA > c.fromA, cIns = c.toB > c.fromB;
+      if (pIns && !(!pDel && cDel)) {
+        const at = findFirst(b, b.slice(p.toB, c.fromB), p.fromB, p.toB);
+        if (at >= 0) { p.toB = at; c.fromB = at + gapLen; movedLeft = true; }
+      }
+      if (pDel && !(!pIns && cIns)) {
+        const at = findFirst(a, a.slice(p.toA, c.fromA), p.fromA, p.toA);
+        if (at >= 0) { p.toA = at; c.fromA = at + gapLen; movedLeft = true; }
+      }
+    }
+    if (movedLeft) cur = compact(cur);
+    if (!moved && !movedLeft) break;
   }
-  let cur = compact(list);
-  // Pass 2 (left-to-right): otherwise anchor gaps at their earliest occurrence so typing downstream never jumps them.
-  for (let i = 1; i < cur.length; i++) {
-    const p = cur[i - 1], c = cur[i], gapLen = c.fromA - p.toA;
-    if (!gapLen || !movable(p.toA, c.fromA)) continue;
-    const pDel = p.toA > p.fromA, pIns = p.toB > p.fromB, cDel = c.toA > c.fromA, cIns = c.toB > c.fromB;
-    if (pIns && !(!pDel && cDel)) {
-      const at = findFirst(b, b.slice(p.toB, c.fromB), p.fromB, p.toB);
-      if (at >= 0) { p.toB = at; c.fromB = at + gapLen; }
-    }
-    if (pDel && !(!pIns && cIns)) {
-      const at = findFirst(a, a.slice(p.toA, c.fromA), p.fromA, p.toA);
-      if (at >= 0) { p.toA = at; c.fromA = at + gapLen; }
-    }
-  }
-  return compact(cur).map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB));
+  return cur.map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB));
 }
 
 /** Encode two string lists into single-character strings with skip/break code sets. Null if too many distinct items. */
-function encodePieces(as, bs, isSkip, isBreak) {
+function encodePieces(as, bs, isSkip, isBreak, keyFn) {
   const codes = new Map(), skip = new Set(), breaks = new Set();
   let next = FIRST, full = false;
   const encode = (parts) => {
     let s = '';
-    for (const p of parts) {
+    for (const raw of parts) {
+      const p = keyFn ? keyFn(raw) : raw;
       let c = codes.get(p);
       if (c === undefined) {
         if (next > LAST) { full = true; return ''; }
@@ -101,7 +111,9 @@ function encodePieces(as, bs, isSkip, isBreak) {
     }
     return s;
   };
-  const ca = encode(as), cb = encode(bs);
+  const ca = encode(as);
+  if (full) return null;
+  const cb = encode(bs);
   return full ? null : { ca, cb, skip, breaks };
 }
 
@@ -128,29 +140,27 @@ function starts(parts) {
  * stayed: it goes into the change, which then reads as one passage replaced by another.
  */
 function settle(changes, a, b) {
+  if (changes.length < 2) return changes;
   const size = (c) => Math.max(c.toA - c.fromA, c.toB - c.fromB);
-  for (let again = true; again && changes.length > 1;) {
-    again = false;
-    const out = [changes[0]];
-    for (let i = 1; i < changes.length; i++) {
-      const p = out[out.length - 1], c = changes[i];
-      const gap = a.slice(p.toA, c.fromA), gapB = b.slice(p.toB, c.fromB), mid = gap.trim();
-      let merge = false;
-      if (!mid) {
-        // Pure whitespace merges (except paragraph breaks, or a line break crossing into a LaTeX command).
-        const cmdBreak = (gap.includes('\n') || gapB.includes('\n')) && (a[c.fromA] === '\\' || b[c.fromB] === '\\');
-        merge = !PARA.test(gap) && !PARA.test(gapB) && !cmdBreak;
-      } else if (mid.length <= 8 && PLAIN_WORD.test(mid) && p.toA > p.fromA && c.toA > c.fromA && (p.toB > p.fromB || c.toB > c.fromB)) {
-        merge = mid.length <= Math.min(size(p), size(c)) && mid.length * 3 <= size(p) + size(c);
-      }
-      if (merge) {
-        out[out.length - 1] = { fromA: p.fromA, toA: c.toA, fromB: p.fromB, toB: c.toB, ia0: p.ia0, ia1: c.ia1, ib0: p.ib0, ib1: c.ib1 };
-        again = true;
-      } else out.push(c);
+  const canMerge = (p, c) => {
+    const gap = a.slice(p.toA, c.fromA), gapB = b.slice(p.toB, c.fromB), mid = gap.trim();
+    if (!mid) {
+      // Pure whitespace merges (except paragraph breaks, or a line break crossing into a LaTeX command).
+      const cmdBreak = (gap.includes('\n') || gapB.includes('\n')) && (a[c.fromA] === '\\' || b[c.fromB] === '\\');
+      return !PARA.test(gap) && !PARA.test(gapB) && !cmdBreak;
     }
-    changes = out;
+    return mid.length <= 8 && PLAIN_WORD.test(mid) && p.toA > p.fromA && c.toA > c.fromA && (p.toB > p.fromB || c.toB > c.fromB) &&
+      mid.length <= Math.min(size(p), size(c)) && mid.length * 3 <= size(p) + size(c);
+  };
+  const out = [changes[0]];
+  for (let i = 1; i < changes.length; i++) {
+    out.push(changes[i]);
+    while (out.length > 1 && canMerge(out[out.length - 2], out[out.length - 1])) {
+      const c = out.pop(), p = out[out.length - 1];
+      out[out.length - 1] = { fromA: p.fromA, toA: c.toA, fromB: p.fromB, toB: c.toB, ia0: p.ia0, ia1: c.ia1, ib0: p.ib0, ib1: c.ib1 };
+    }
   }
-  return changes;
+  return out;
 }
 
 /** Emit raw whitespace differences inside a matched token range so every unchanged gap stays byte-identical. */
@@ -166,7 +176,7 @@ function words(a, b, baseA, baseB, out) {
   const ta = a.match(TOKEN) || [], tb = b.match(TOKEN) || [];
   // Treat soft line breaks and spaces as equal, and normalize paragraph breaks (\n\n vs \n  \n), before settle().
   const key = (t) => (/^\s+$/.test(t) ? (PARA.test(t) ? '\n\n' : ' ') : t);
-  const enc = encodePieces(ta.map(key), tb.map(key), (s) => s === ' ' || s === '\n\n', (s) => s === '\n\n');
+  const enc = encodePieces(ta, tb, (s) => s === ' ' || s === '\n\n', (s) => s === '\n\n', key);
   if (!enc) {
     const found = diff(a, b, { scanLimit: 2000, timeout: 200 }).map((c) => ({ fromA: c.fromA, toA: c.toA, fromB: c.fromB, toB: c.toB }));
     for (const c of settle(found, a, b)) out.push(new Change(baseA + c.fromA, baseA + c.toA, baseB + c.fromB, baseB + c.toB));

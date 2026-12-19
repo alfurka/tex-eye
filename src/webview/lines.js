@@ -41,7 +41,7 @@ function markers(view) {
   const content = view.contentDOM.getBoundingClientRect();
   const x = round(content.left + parseFloat(getComputedStyle(view.contentDOM).paddingLeft) * view.scaleX - left0);
   const fs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tv-size')) || 16;
-  const digits = Math.max(2, String(doc.lines).length);
+  const digits = Math.max(2, String(Math.max(doc.lines, hasDiff ? diff.base.lines : 0)).length);
   const oldX = hasDiff ? round(x - (14 + digits * fs * 0.42 + 8) * view.scaleX) : 0;
   const active = state.field(focusField) ? doc.lineAt(state.selection.main.head).number : 0;
   const rowHeight = view.defaultLineHeight * view.scaleY;
@@ -78,9 +78,10 @@ function markers(view) {
   }
 
   const out = [];
+  const cur = hasDiff ? { ci: 0, delta: 0 } : null;
   for (const r of rows) {
-    if (hasDiff) {
-      const old = oldLineFor(diff, doc, r.line);
+    if (cur) {
+      const old = oldLineFor(diff, doc, r.line, cur);
       if (old != null) out.push(new LineNo(old, oldX, r.y, r.active, true));
     }
     out.push(new LineNo(r.line.number, x, r.y, r.active, false));
@@ -92,13 +93,17 @@ export const lineNumbers = [
   layer({
     above: false,
     class: 'tv-linenos',
-    update: (u) => u.docChanged || u.selectionSet || u.viewportChanged || u.geometryChanged ||
-      u.startState.field(focusField) !== u.state.field(focusField) ||
-      u.startState.field(diffField, false) !== u.state.field(diffField, false) ||
-      u.startState.field(decoField, false) !== u.state.field(decoField, false),
+    update: (u) => {
+      if (u.docChanged || u.viewportChanged || u.geometryChanged ||
+          u.startState.field(focusField) !== u.state.field(focusField) ||
+          u.startState.field(diffField, false) !== u.state.field(diffField, false) ||
+          u.startState.field(decoField, false) !== u.state.field(decoField, false)) return true;
+      if (!u.selectionSet || !u.state.field(focusField)) return false;
+      return u.startState.doc.lineAt(u.startState.selection.main.head).number !== u.state.doc.lineAt(u.state.selection.main.head).number;
+    },
     markers,
   }),
-  EditorView.editorAttributes.compute([diffField], (s) => {
+  EditorView.editorAttributes.compute(['doc', diffField], (s) => {
     const diff = s.field(diffField, false);
     const hasDiff = !!(diff && diff.base);
     const maxLines = Math.max(s.doc.lines, hasDiff ? diff.base.lines : 0);

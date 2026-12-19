@@ -72,3 +72,49 @@ test('steps run in order in the working folder and stop at the first failure', a
   assert.ok(missing.error);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('expander handles relative auxDir, single-pass substitution, and empty workspaceDir', () => {
+  const dirSlash = dir.split(path.sep).join('/');
+  assert.equal(build.expander(root, { outDir: '%DIR%/build/out', auxDir: '%OUTDIR%/../aux' })('%OUTDIR%|%AUXDIR%'), `${dirSlash}/build/out|${dirSlash}/build/aux`);
+  const noWs = build.expander(root, { outDir: '%WORKSPACE_FOLDER%/build', workspaceDir: '' });
+  assert.equal(noWs('%OUTDIR%|%RELATIVE_DIR%|%RELATIVE_DOC%'), `${dirSlash}/build|.|main`);
+  const tricky = build.expander(path.join(path.sep, 'p', '%OUTDIR%', 'main.tex'), { outDir: '/tmp/out' });
+  assert.equal(tricky('%DIR%|%OUTDIR%'), '/p/%OUTDIR%|/tmp/out');
+});
+
+test('magicRecipe handles leading UTF-8 BOM and indented comments', () => {
+  assert.equal(build.magicRecipe('\uFEFF% !LW recipe = by hand\n\\documentclass{article}\n'), 'by hand');
+  assert.equal(build.magicRecipe('\n  % intro\n\t% !LW recipe = by hand  \r\n\\documentclass{article}\n'), 'by hand');
+  assert.equal(build.magicRecipe('\\documentclass{article}\n% !LW recipe = late\n'), undefined);
+});
+
+test('run deletes nullish env vars, decodes split UTF-8, guards throwing write, and supports timeout', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-build-edge-'));
+  const prev = process.env.TV_DROP_ME;
+  process.env.TV_DROP_ME = 'inherited';
+  try {
+    const p = build.plan(root, {
+      recipes: [{ name: 'r', tools: ['t'] }],
+      tools: [{ name: 't', command: process.execPath, args: ['-e', 'process.stdout.write(`${"TV_DROP_ME" in process.env}|${"TV_UNDEF" in process.env}|${process.env.TV_KEEP}`)'], env: { TV_DROP_ME: null, TV_UNDEF: undefined, TV_KEEP: '%DOCFILE%' } }],
+      cwd: tmp,
+    });
+    assert.deepEqual(p.steps[0].env, { TV_DROP_ME: null, TV_UNDEF: null, TV_KEEP: 'main' });
+    const out = [];
+    assert.deepEqual(await build.run(p, (s) => out.push(s)), { ok: true });
+    assert.ok(out.join('').includes('false|false|main'), out.join(''));
+
+    const utf8 = [];
+    await build.run({ cwd: tmp, steps: [{ name: 'u', command: process.execPath, args: ['-e', 'const b = Buffer.from("€"); process.stdout.write(b.subarray(0, 1)); setTimeout(() => process.stdout.write(b.subarray(1)), 20);'], env: {} }] }, (s) => utf8.push(s));
+    assert.ok(utf8.join('').includes('€') && !utf8.join('').includes('\uFFFD'), JSON.stringify(utf8));
+
+    assert.deepEqual(await build.run({ cwd: tmp, steps: [{ name: 'e', command: process.execPath, args: ['-e', 'console.log("hi")'], env: {} }] }, () => { throw new Error('boom'); }), { ok: true });
+
+    const slow = await build.run({ cwd: tmp, steps: [{ name: 'slow', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 10000)'], env: {} }] }, () => {}, { timeout: 100 });
+    assert.equal(slow.ok, false);
+    assert.equal(slow.step, 'slow');
+    assert.match(slow.error, /timed out/i);
+  } finally {
+    if (prev === undefined) delete process.env.TV_DROP_ME; else process.env.TV_DROP_ME = prev;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
