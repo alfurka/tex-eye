@@ -6,6 +6,7 @@ on:
     tags: ['v*']
 permissions:
   contents: write
+  id-token: write
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -28,3 +29,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" tex-eye.vsix --title "TeX Eye ${GITHUB_REF_NAME#v}" --notes-file release-notes.md --generate-notes
+      - name: Publish to VS Code Marketplace
+        run: npx --yes @vscode/vsce@4 publish --oidc --packagePath tex-eye.vsix
