@@ -32,17 +32,16 @@ Live git diffs with dual line numbers and per-change Revert in dark and light th
 
 Needs VS Code 1.90 or newer. Works alongside [LaTeX Workshop](https://github.com/James-Yu/LaTeX-Workshop), though neither requires the other.
 
+Install **TeX Eye** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye), or from the terminal:
+
 ```sh
-curl -fLO https://github.com/alfurka/tex-eye/releases/latest/download/tex-eye.vsix
-code --install-extension tex-eye.vsix
+code --install-extension AliFurkanKalay.tex-eye
 ```
 
-Then run **Developer: Reload Window**. Run the same two commands to update (see [CHANGELOG.md](CHANGELOG.md)).
-
-- **Without the terminal:** grab `tex-eye.vsix` from the [latest release](https://github.com/alfurka/tex-eye/releases/latest), open Extensions, click `⋯`, and pick **Install from VSIX…**.
-- **Cursor, VSCodium, Windsurf:** use `cursor` or `codium` instead of `code`.
-- **Windows (PowerShell):** use `curl.exe -fLO <same URL>`, then the same `code` command.
+- **Cursor, VSCodium, Windsurf, or manual install:** download `tex-eye.vsix` from the [latest release](https://github.com/alfurka/tex-eye/releases/latest) and run `cursor --install-extension tex-eye.vsix` (or `codium`), or use Extensions → `⋯` → **Install from VSIX…**.
 - **From source:** `npm install && npm run install-local`.
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Use
 
