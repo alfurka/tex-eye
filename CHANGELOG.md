@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+- Updated `README.md` and the extension description for both LaTeX and Markdown support.
+- Added automated **Open VSX** publishing via OIDC trusted publishing to the release workflow so
+  every tagged release updates GitHub Releases, VS Code Marketplace, and Open VSX together.
+
 ## 0.9.0
 
 - **Markdown visual editor & preview**: added optional custom editor support for `*.md` and

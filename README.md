@@ -116,7 +116,7 @@ npm run install-local   # build, package, and install into VS Code
 - `npm test` runs the unit tests, headless Chrome renders of the example papers, and edit/diff fuzz tests (needs Chrome/Chromium/Edge and `git`).
 - `npm run test:e2e` runs the macOS VS Code sync tests.
 - `node test/shot.mjs paper.tex out/` renders a `.tex` or `.md` file to screenshots.
-- Pushing a version tag (`npm version patch && git push --follow-tags`) builds `tex-eye.vsix`, creates a GitHub Release, and publishes to the VS Code Marketplace via GitHub Actions.
+- Pushing a version tag (`npm version patch && git push --follow-tags`) builds `tex-eye.vsix`, creates a GitHub Release, and publishes to the VS Code Marketplace and Open VSX via GitHub Actions.
 
 ## Credits & License
 
