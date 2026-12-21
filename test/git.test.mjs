@@ -95,3 +95,10 @@ test('nonexistent dir reports repo; LC_MESSAGES=C, signal kill, and maxBuffer ar
     assert.deepEqual(await git.baseText(path.join(tmp, 'a.tex'), 'HEAD', fake('big', 'process.stdout.write("x".repeat(33 * 1024 * 1024));')), { text: null, why: 'git' });
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('baseText strips a leading UTF-8 BOM along with CRLF line endings', async () => {
+  const dir = repo({ 'bom.tex': '\uFEFFhello\r\nworld\r\n' });
+  try {
+    assert.deepEqual(await git.baseText(path.join(dir, 'bom.tex')), { text: 'hello\nworld\n' });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

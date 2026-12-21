@@ -319,3 +319,40 @@ test('revertChange handles paragraph splits and EOF appends on line boundaries w
   assert.equal(nextLine.ok, false);
   assert.equal(nextLine.text, 'First.\nSecond.');
 });
+
+test('setDiffBase strips leading UTF-8 BOM so line 1 is clean and Revert never writes U+FEFF', () => {
+  assert.deepEqual(changeList(state('\uFEFFhello\n', 'hello\n')), []);
+  let st = state('\uFEFFhello\n', 'hi\n').update({ selection: { anchor: 1 } }).state;
+  const view = { get state() { return st; }, dispatch(tr) { st = st.update(tr).state; }, focus() {} };
+  assert.equal(revertChange(view), true);
+  assert.equal(st.doc.toString(), 'hello\n');
+  assert.equal(st.doc.toString().charCodeAt(0) === 0xFEFF, false);
+});
+
+test('deleting a line and adding one nearby keeps the unchanged middle line and its old line number', () => {
+  const cases = [
+    ['short middle', 'a\nold long deleted line here\nfoo\nb\n', 'a\nfoo\nnew long inserted line here\nb\n', 'foo', 3, 2],
+    ['shared word middle', 'a\nThe old model fails.\nResults follow.\nb\n', 'a\nResults follow.\nThe new model works.\nb\n', 'Results follow.', 3, 2],
+    ['2 del, 1 stays, 2 ins', 'a\nold1\nold2\nstays\nb\n', 'a\nstays\nnew1\nnew2\nb\n', 'stays', 4, 2],
+  ];
+  for (const [label, before, after, mid, oldLn, newLn] of cases) {
+    const s = state(before, after);
+    const cs = changeList(s);
+    assert.ok(cs.every((c) => !c.del.includes(mid) && !c.ins.includes(mid)), `${label}: middle line changed in ${JSON.stringify(cs)}`);
+    assert.equal(oldLineFor(s.field(diffField), s.doc, s.doc.line(newLn)), oldLn, `${label}: oldLineFor`);
+  }
+});
+
+test('textDiff with zero budget returns valid changes with byte-identical gaps', async () => {
+  const { textDiff } = await import('../src/webview/textdiff.js');
+  const a = Array.from({ length: 40 }, (_, i) => `Line ${i} original alpha beta gamma.\n`).join('');
+  const b = Array.from({ length: 40 }, (_, i) => (i % 5 === 0 ? `Line ${i} modified delta epsilon zeta.\n` : `Line ${i} original alpha beta gamma.\n`)).join('');
+  const cs = textDiff(a, b, 0);
+  assert.ok(cs.length > 0);
+  let pa = 0, pb = 0;
+  for (const c of cs) {
+    assert.equal(a.slice(pa, c.fromA), b.slice(pb, c.fromB));
+    pa = c.toA; pb = c.toB;
+  }
+  assert.equal(a.slice(pa), b.slice(pb));
+});

@@ -279,6 +279,28 @@ function scopeEnd(text, i) {
   return limit;
 }
 
+/** Advance a tracked scope cursor from s.pos to b with the same rules as scopeEnd(). */
+function advanceScope(text, s, b) {
+  let j = s.pos;
+  for (; j < b; j++) {
+    const c = text.charCodeAt(j);
+    if (c === 92) {
+      const c1 = text.charCodeAt(j + 1);
+      if (c1 === 118 || c1 === 98) {
+        const sv = skipVerb(text, j, s.to);
+        if (sv >= 0) { j = sv; continue; }
+        if (c1 === 98 && text.startsWith('begin{', j + 1)) s.env++;
+      } else if (c1 === 101 && text.startsWith('end{', j + 1)) s.env--;
+      j++;
+    } else if (c === 37) {
+      const nl = text.indexOf('\n', j);
+      j = nl < 0 ? s.to : nl;
+    } else if (c === 123) s.depth++;
+    else if (c === 125) s.depth--;
+  }
+  s.pos = Math.max(j, s.pos);
+}
+
 // Font switches, and the command each one stands for: {\bfseries x} is \textbf{x}.
 const FONT_SW = {
   bfseries: 'textbf', bf: 'textbf', itshape: 'textit', it: 'textit', slshape: 'textsl', em: 'emph',
@@ -356,6 +378,15 @@ function writesCells(body) {
     } else if (c === '&' && depth === 0 && env === 0) return true;
   }
   return false;
+}
+
+let lastPreamble = { src: null, meta: null };
+
+/** parsePreamble(src) cached across keystrokes; returns a shallow copy with its own colors map. */
+function readPreamble(src) {
+  if (lastPreamble.src !== src) lastPreamble = { src, meta: parsePreamble(src) };
+  const m = lastPreamble.meta;
+  return Object.assign({}, m, { colors: Object.assign({}, m.colors) });
 }
 
 /** Read the preamble (and any root-file preamble) for macros, theorem names, title block. */
@@ -617,7 +648,7 @@ export function scan(text, opts = {}) {
     meta = opts.meta || parsePreamble('');
   } else {
     const d = findDocBegin(text);
-    meta = parsePreamble((opts.rootPreamble ? opts.rootPreamble + '\n' : '') + (d >= 0 ? text.slice(0, d) : text));
+    meta = readPreamble((opts.rootPreamble ? opts.rootPreamble + '\n' : '') + (d >= 0 ? text.slice(0, d) : text));
     if (d >= 0) {
       const nl = text.indexOf('\n', d);
       bodyFrom = nl < 0 ? n : nl + 1;
@@ -633,6 +664,7 @@ export function scan(text, opts = {}) {
   let hl = meta.hlColor || HL_DEFAULT;      // what \hl paints with
   let colorDirty = false;
   const groups = [];                         // \color{…} right after a brace, which may be a bare group
+  const scopes = [];                         // tracked open \color scopes for linear-time scopeTo lookup
 
   while (i < n) {
     const c = text.charCodeAt(i);
@@ -1027,7 +1059,7 @@ export function scan(text, opts = {}) {
       const o = readOpt(text, j), a = readReq(text, o ? o.to : j);
       if (!a) { push({ type: 'cs', name, from, to: j }); return j; }
       const tok = push({
-        type: 'colorsw', from, to: a.to, scopeTo: scopeEnd(text, a.to),
+        type: 'colorsw', from, to: a.to, scopeTo: colorScopeEnd(a.to),
         color: cssColor(text.slice(a.from + 1, a.to - 1), o && text.slice(o.from + 1, o.to - 1), meta),
       });
       let b = from - 1;
@@ -1082,6 +1114,18 @@ export function scan(text, opts = {}) {
   function swallowEmpty(j) {
     if (text.charCodeAt(j) === 123 && text.charCodeAt(j + 1) === 125) return j + 2;
     return j;
+  }
+
+  function colorScopeEnd(i) {
+    while (scopes.length && scopes[scopes.length - 1].to <= i) scopes.pop();
+    const s = scopes[scopes.length - 1];
+    if (s && s.pos <= i) {
+      advanceScope(text, s, i);
+      if (s.pos === i && s.depth === 0 && s.env === 0) return s.to;
+    }
+    const to = scopeEnd(text, i);
+    scopes.push({ pos: i, depth: 0, env: 0, to });
+    return to;
   }
 }
 

@@ -19,6 +19,8 @@ function isInsideDir(filePath, rootDir) {
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
+const pathKey = (p) => { const r = path.resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; };
+
 let activeProvider = null;
 
 function activate(context) {
@@ -116,8 +118,10 @@ async function gatherExternal(document) {
     outDir = outDir.replace(/%DIR%/g, '.').replace(/%WORKSPACE_FOLDER%/g, ws ? ws.uri.fsPath : '.');
   } else outDir = null;
   // tables being edited in another tab are read from there, not from the file on disk
+  const open = new Map();
+  for (const x of vscode.workspace.textDocuments) if (x.uri.scheme === 'file') open.set(pathKey(x.uri.fsPath), x);
   const overlay = (p) => {
-    const d = vscode.workspace.textDocuments.find((x) => x.uri.scheme === 'file' && x.uri.fsPath === p);
+    const d = open.get(pathKey(p));
     return d ? d.getText() : null;
   };
   return project.gatherExternal(file, text, { outDir, overlay });
@@ -136,6 +140,7 @@ class TexEyeProvider {
     this.disposed = false;
     this.building = null;        // the panel whose project is being compiled
     this.buildAgain = null;      // { st, auto } saved/requested again while that ran: compile once more afterwards
+    this.buildTimer = null;      // deferred build-on-save scheduled inside latex.autoBuild.interval
     this.buildChild = null;
     this.lastBuild = 0;
     this.buildFailed = false;
@@ -158,6 +163,7 @@ class TexEyeProvider {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.buildTimer) { clearTimeout(this.buildTimer); this.buildTimer = null; }
     if (this.buildChild) { this.buildChild.kill(); this.buildChild = null; }
     this.buildAgain = null;
     for (const st of [...this.panels]) this.disposePanel(st);
@@ -189,9 +195,9 @@ class TexEyeProvider {
 
     const st = {
       document, panel, applying: 0, queue: Promise.resolve(), cursor: null, ready: false,
-      disposables: [], refreshTimer: null, assetTimer: null, changedAssets: new Set(), followTimer: null,
+      disposables: [], refreshTimer: null, refreshSeq: 0, assetTimer: null, changedAssets: new Set(), followTimer: null,
       base: undefined, baseWhy: null, baseSeq: 0, baseTimer: null, basePromise: null, gitWatch: null,
-      inputFiles: {}, inputFileSet: new Set(), preambleFileSet: new Set(),
+      inputFiles: {}, inputFileSet: new Set(), preambleFileSet: new Set(), readOnlyWarned: false,
       rootDir: document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : null,
     };
     this.panels.add(st);
@@ -207,8 +213,9 @@ class TexEyeProvider {
         new vscode.RelativePattern(docDir, '**/*.{aux,bib,tex,sty,cls,txt,pdf,png,jpg,jpeg,svg,gif,webp,bmp}'));
       const onFile = (uri) => {
         const rel = path.relative(docDir.fsPath, uri.fsPath).split(path.sep).join('/');
+        const fk = pathKey(uri.fsPath);
         // a .txt counts when the preamble pulls it in: macros written out by a statistics script
-        if (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(uri.fsPath) || st.inputFileSet.has(uri.fsPath)) this.scheduleRefresh(st, 400);
+        if (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(fk) || st.inputFileSet.has(fk)) this.scheduleRefresh(st, 400);
         else if (/\.txt$/i.test(rel)) return;
         else {
           st.changedAssets.add(rel);
@@ -297,18 +304,24 @@ class TexEyeProvider {
 
   async applyEdit(st, m) {
     const { document, panel } = st;
-    const reject = (text) => {
-      if (this.panels.has(st)) panel.webview.postMessage({ type: 'reject', seq: m.seq, version: document.version, text: text !== undefined ? text : normText(document) });
+    const reject = (text, fatal = false) => {
+      if (this.panels.has(st)) {
+        panel.webview.postMessage(Object.assign(
+          { type: 'reject', seq: m.seq, version: document.version, text: text !== undefined ? text : normText(document) },
+          fatal ? { fatal: true } : {},
+        ));
+      }
     };
     try {
-      if (document.isClosed || m.baseVersion !== document.version || !Array.isArray(m.changes)) { reject(); return; }
+      if (document.isClosed || !Array.isArray(m.changes)) { reject(undefined, true); return; }
+      if (m.baseVersion !== document.version) { reject(); return; }
       const before = normText(document);
       const posAt = positioner(document, before);
       const edit = new vscode.WorkspaceEdit();
       let expected = '', at = 0;
       for (const c of m.changes) {
         if (!c || !Number.isInteger(c.from) || !Number.isInteger(c.to) || typeof c.insert !== 'string'
-          || c.from < at || c.to < c.from || c.to > before.length) { reject(before); return; }
+          || c.from < at || c.to < c.from || c.to > before.length) { reject(before, true); return; }
         edit.replace(document.uri, new vscode.Range(posAt(c.from), posAt(c.to)), c.insert);
         expected += before.slice(at, c.from) + c.insert;
         at = c.to;
@@ -317,7 +330,16 @@ class TexEyeProvider {
       st.applying++;
       let ok = false;
       try { ok = await vscode.workspace.applyEdit(edit); } finally { st.applying--; }
-      if (!ok) { reject(); return; }
+      if (!ok) {
+        const fatal = document.version === m.baseVersion;
+        if (fatal && !st.readOnlyWarned) {
+          st.readOnlyWarned = true;
+          vscode.window.showWarningMessage(`TeX Eye: cannot edit ${path.basename(document.fileName || 'this file')} (read-only or protected).`);
+        }
+        reject(undefined, fatal);
+        return;
+      }
+      st.readOnlyWarned = false;
       if (!this.panels.has(st)) return;
       const now = normText(document);
       // If something else changed the document while the edit was in flight, send the real text along.
@@ -332,11 +354,11 @@ class TexEyeProvider {
 
   onDocChange(e) {
     if (e.contentChanges.length === 0) return;
-    const file = e.document.uri.scheme === 'file' ? e.document.uri.fsPath : null;
+    const fk = e.document.uri.scheme === 'file' ? pathKey(e.document.uri.fsPath) : null;
     for (const st of this.panels) {
       if (st.document !== e.document) {
         // a file this document \\input's, or one its preamble pulls in, is being edited elsewhere: redraw as it changes
-        if (file && st.ready && (st.inputFileSet.has(file) || st.preambleFileSet.has(file))) this.scheduleRefresh(st, 150);
+        if (fk && st.ready && (st.inputFileSet.has(fk) || st.preambleFileSet.has(fk))) this.scheduleRefresh(st, 150);
         continue;
       }
       if (!st.ready || st.applying) continue;
@@ -368,11 +390,18 @@ class TexEyeProvider {
 
   onDocSaved(document) {
     const file = document.uri.scheme === 'file' ? document.uri.fsPath : null;
+    const fk = file ? pathKey(file) : null;
+    const savedDir = file ? path.dirname(file) : null;
+    const isTexLike = /\.(tex|ltx|bib|sty|cls)$/i.test(document.fileName);
     for (const st of this.panels) {
-      if (st.document === document || /\.(tex|ltx|bib|sty|cls)$/i.test(document.fileName)
-        || (file && (st.inputFileSet.has(file) || st.preambleFileSet.has(file)))) {
-        this.scheduleRefresh(st, 300);
-      }
+      if (st.document === document) { this.scheduleRefresh(st, 300); continue; }
+      if (!file) continue;
+      if (st.inputFileSet.has(fk) || st.preambleFileSet.has(fk)) { this.scheduleRefresh(st, 300); continue; }
+      if (!isTexLike) continue;
+      const docDir = st.document.uri.scheme === 'file' ? path.dirname(st.document.uri.fsPath) : null;
+      const related = (st.rootDir && (isInsideDir(file, st.rootDir) || isInsideDir(st.rootDir, savedDir)))
+        || (docDir && (isInsideDir(file, docDir) || isInsideDir(docDir, savedDir)));
+      if (related) this.scheduleRefresh(st, 300);
     }
     this.buildOnSave(document);
   }
@@ -389,10 +418,18 @@ class TexEyeProvider {
     const st = [...this.panels].find((s) => s.panel.active);
     if (!st || st.document.uri.scheme !== 'file') return;
     // the file in the visual editor, or one it \input's (a table cell edited there is saved to its own file)
-    if (st.document !== document && !(document.uri.scheme === 'file' && st.inputFileSet.has(document.uri.fsPath))) return;
+    if (st.document !== document && !(document.uri.scheme === 'file' && st.inputFileSet.has(pathKey(document.uri.fsPath)))) return;
     const lw = vscode.workspace.getConfiguration('latex-workshop', st.document.uri);
     if (lw.get('latex.autoBuild.run', 'onFileChange') === 'never') return;
-    if (Date.now() - this.lastBuild < lw.get('latex.autoBuild.interval', 1000)) return;
+    const wait = lw.get('latex.autoBuild.interval', 1000) - (Date.now() - this.lastBuild);
+    if (wait > 0 && !this.building) {
+      if (this.buildTimer) clearTimeout(this.buildTimer);
+      this.buildTimer = setTimeout(() => {
+        this.buildTimer = null;
+        if (!this.disposed && this.panels.has(st)) this.build(st, true);
+      }, wait);
+      return;
+    }
     this.build(st, true);
   }
 
@@ -415,6 +452,7 @@ class TexEyeProvider {
       }
       return;
     }
+    if (this.buildTimer) { clearTimeout(this.buildTimer); this.buildTimer = null; }
     this.building = st;
     this.lastBuild = Date.now();
     const complain = (text) => {
@@ -459,10 +497,12 @@ class TexEyeProvider {
         this.buildFailed = true;
       }
       const rootDir = path.dirname(rootFile);
+      const rootDirKey = pathKey(rootDir);
       for (const s of this.panels) {
         const p = s.document.uri.scheme === 'file' ? s.document.uri.fsPath : null;
-        if (s === st || (p && (s.rootDir === rootDir || isInsideDir(p, rootDir) || isInsideDir(rootFile, s.rootDir)
-          || st.inputFileSet.has(p) || st.preambleFileSet.has(p)))) this.scheduleRefresh(s, 200);      // new .aux: numbers the editor could not work out itself
+        const pk = p ? pathKey(p) : null;
+        if (s === st || (p && ((s.rootDir && pathKey(s.rootDir) === rootDirKey) || isInsideDir(p, rootDir) || isInsideDir(rootFile, s.rootDir)
+          || st.inputFileSet.has(pk) || st.preambleFileSet.has(pk)))) this.scheduleRefresh(s, 200);      // new .aux: numbers the editor could not work out itself
       }
     } catch (e) {
       this.writeLog('build failed: ' + (e && e.stack || e));
@@ -483,12 +523,13 @@ class TexEyeProvider {
 
   async refreshExternal(st) {
     if (!this.panels.has(st)) return;
+    const seq = ++st.refreshSeq;
     try {
       const data = await gatherExternal(st.document);
-      if (!this.panels.has(st)) return;
+      if (seq !== st.refreshSeq || !this.panels.has(st)) return;
       st.inputFiles = data.inputFiles;
-      st.inputFileSet = new Set(Object.values(data.inputFiles));
-      st.preambleFileSet = new Set(data.preambleFiles);
+      st.inputFileSet = new Set(Object.values(data.inputFiles).map(pathKey));
+      st.preambleFileSet = new Set(data.preambleFiles.map(pathKey));
       st.rootDir = data.rootDir;
       delete data.inputFiles;
       delete data.preambleFiles;
@@ -619,7 +660,8 @@ class TexEyeProvider {
       for (const name of [rel, rel + '.tex']) cands.push(path.resolve(base, name));
     }
     for (const p of new Set(cands)) {
-      const known = st.inputFileSet.has(p) || st.preambleFileSet.has(p);
+      const pk = pathKey(p);
+      const known = st.inputFileSet.has(pk) || st.preambleFileSet.has(pk);
       if (!known && !roots.some((r) => isInsideDir(p, r)) && (path.isAbsolute(rel) || !/\.tex$/i.test(p))) continue;
       try { if (!(await fs.promises.stat(p)).isFile()) continue; } catch { continue; }
       const uri = vscode.Uri.file(p);

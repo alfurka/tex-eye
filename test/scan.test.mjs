@@ -387,3 +387,15 @@ test('scanner edge cases: RAW_ARGS, ENV_ARGS, verb in braces/scope, color parity
   assert.equal(secs.length, 1);
   assert.equal(secs[0].opt, 'a % ]\nb');
 });
+
+test('cached preamble does not leak body \\definecolor or \\title across scans', () => {
+  const pre = '\\documentclass{article}\n\\definecolor{precol}{RGB}{1,2,3}\n\\begin{document}\n';
+  const s1 = scan(pre + '\\definecolor{bodycol}{RGB}{9,8,7}\n\\title{Body Title}\nHi.\n\\end{document}');
+  assert.ok(s1.meta.colors.precol);
+  assert.ok(s1.meta.colors.bodycol);
+  assert.equal(s1.meta.title, 'Body Title');
+  const s2 = scan(pre + 'Plain.\n\\end{document}');
+  assert.ok(s2.meta.colors.precol);
+  assert.equal(s2.meta.colors.bodycol, undefined);
+  assert.equal(s2.meta.title, null);
+});

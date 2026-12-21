@@ -171,6 +171,10 @@ function emitWhitespaceGaps(ta, tb, oa, ob, ia0, ia1, ib0, baseA, baseB, out) {
   }
 }
 
+// The time one textDiff call may take, shared by all its steps; @codemirror/merge treats 0 as none, hence at least 1.
+let deadline = Infinity;
+const within = (ms) => Math.max(1, Math.min(ms, deadline - Date.now()));
+
 /** The words that differ between a and b, which stand at baseA and baseB of the whole texts. */
 function words(a, b, baseA, baseB, out) {
   const ta = a.match(TOKEN) || [], tb = b.match(TOKEN) || [];
@@ -178,12 +182,12 @@ function words(a, b, baseA, baseB, out) {
   const key = (t) => (/^\s+$/.test(t) ? (PARA.test(t) ? '\n\n' : ' ') : t);
   const enc = encodePieces(ta, tb, (s) => s === ' ' || s === '\n\n', (s) => s === '\n\n', key);
   if (!enc) {
-    const found = diff(a, b, { scanLimit: 2000, timeout: 200 }).map((c) => ({ fromA: c.fromA, toA: c.toA, fromB: c.fromB, toB: c.toB }));
+    const found = diff(a, b, { scanLimit: 2000, timeout: within(200) }).map((c) => ({ fromA: c.fromA, toA: c.toA, fromB: c.fromB, toB: c.toB }));
     for (const c of settle(found, a, b)) out.push(new Change(baseA + c.fromA, baseA + c.toA, baseB + c.fromB, baseB + c.toB));
     return;
   }
   const { ca, cb, skip, breaks } = enc;
-  const d = canonicalize(ca, cb, diff(ca, cb, { timeout: 250 }), skip, breaks);
+  const d = canonicalize(ca, cb, diff(ca, cb, { timeout: within(250) }), skip, breaks);
   const oa = starts(ta), ob = starts(tb);
   const toRaw = (cs) => cs.map((c) => ({ fromA: oa[c.fromA], toA: oa[c.toA], fromB: ob[c.fromB], toB: ob[c.toB], ia0: c.fromA, ia1: c.toA, ib0: c.fromB, ib1: c.toB }));
   let settled = settle(toRaw(d), a, b);
@@ -206,28 +210,37 @@ function words(a, b, baseA, baseB, out) {
  * The changes from a to b, each a whole number of words, in the positions of the two texts.
  * Every gap between consecutive changes is strictly byte-identical in a and b.
  */
-export function textDiff(a, b) {
+export function textDiff(a, b, budget = 1000) {
   const out = [];
   if (a === b) return out;
-  // Strip identical leading and trailing whole lines first so local edits on large papers skip unchanged regions.
-  let p = 0;
-  const minLen = Math.min(a.length, b.length);
-  while (p < minLen && a.charCodeAt(p) === b.charCodeAt(p)) p++;
-  p = p > 0 ? a.lastIndexOf('\n', p - 1) + 1 : 0;
-  let aEnd = a.length, bEnd = b.length;
-  while (aEnd > p && bEnd > p && a.charCodeAt(aEnd - 1) === b.charCodeAt(bEnd - 1)) { aEnd--; bEnd--; }
-  if (aEnd < a.length && ((aEnd > p && a.charCodeAt(aEnd - 1) !== 10) || (bEnd > p && b.charCodeAt(bEnd - 1) !== 10))) {
-    const nl = a.indexOf('\n', aEnd);
-    const advance = nl >= 0 ? nl + 1 - aEnd : a.length - aEnd;
-    aEnd += advance; bEnd += advance;
+  deadline = Date.now() + budget;
+  try {
+    // Strip identical leading and trailing whole lines first so local edits on large papers skip unchanged regions.
+    let p = 0;
+    const minLen = Math.min(a.length, b.length);
+    while (p < minLen && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+    p = p > 0 ? a.lastIndexOf('\n', p - 1) + 1 : 0;
+    let aEnd = a.length, bEnd = b.length;
+    while (aEnd > p && bEnd > p && a.charCodeAt(aEnd - 1) === b.charCodeAt(bEnd - 1)) { aEnd--; bEnd--; }
+    if (aEnd < a.length && ((aEnd > p && a.charCodeAt(aEnd - 1) !== 10) || (bEnd > p && b.charCodeAt(bEnd - 1) !== 10))) {
+      const nl = a.indexOf('\n', aEnd);
+      const advance = nl >= 0 ? nl + 1 - aEnd : a.length - aEnd;
+      aEnd += advance; bEnd += advance;
+    }
+    const subA = a.slice(p, aEnd), subB = b.slice(p, bEnd);
+    if (subA === subB) return out;
+    const la = subA.match(LINE) || [], lb = subB.match(LINE) || [];
+    const isBlankLine = (s) => /^[ \t]*\r?\n?$/.test(s);
+    const d = la.length > 1 && lb.length > 1 ? pieces(la, lb, { timeout: within(500) }, isBlankLine, isBlankLine) : null;
+    if (!d) { words(subA, subB, p, p, out); return out; }
+    const oa = starts(la), ob = starts(lb);
+    for (const c of d) {
+      const fa = p + oa[c.fromA], ta = p + oa[c.toA], fb = p + ob[c.fromB], tb = p + ob[c.toB];
+      if (Date.now() > deadline) out.push(new Change(fa, ta, fb, tb));
+      else words(a.slice(fa, ta), b.slice(fb, tb), fa, fb, out);
+    }
+    return out;
+  } finally {
+    deadline = Infinity;
   }
-  const subA = a.slice(p, aEnd), subB = b.slice(p, bEnd);
-  if (subA === subB) return out;
-  const la = subA.match(LINE) || [], lb = subB.match(LINE) || [];
-  const isBlankLine = (s) => /^[ \t]*\r?\n?$/.test(s);
-  const d = la.length + lb.length > 6 ? pieces(la, lb, { timeout: 500 }, isBlankLine, isBlankLine) : null;
-  if (!d) { words(subA, subB, p, p, out); return out; }
-  const oa = starts(la), ob = starts(lb);
-  for (const c of d) words(subA.slice(oa[c.fromA], oa[c.toA]), subB.slice(ob[c.fromB], ob[c.toB]), p + oa[c.fromA], p + ob[c.fromB], out);
-  return out;
 }

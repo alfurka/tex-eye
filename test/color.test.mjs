@@ -233,3 +233,27 @@ test('macroHtml, wrapParts, texToHtml, titleHtml, referencesHtml edge cases', ()
   const refs = referencesHtml([{ key: 'b', r: 'zeta' }, { key: 'a', r: 'Alpha' }]);
   assert.ok(refs.indexOf('Alpha') < refs.indexOf('zeta'));
 });
+
+test('colorScopeEnd matches exact scopes across nested groups, quote env, \\verb|}|, and 200 top-level switches', () => {
+  const src = [
+    '\\begin{document}',
+    '{\\color{red} outer \\verb|}| {\\color{blue} inner } still red}',
+    '\\begin{quote}\\color{green} quoted \\color{red} still quoted\\end{quote}',
+    ...Array.from({ length: 200 }, (_, i) => `\\color{blue} paragraph ${i} text.`),
+    'x'.repeat(20000),
+    '\\end{document}',
+  ].join('\n');
+  const t0 = performance.now();
+  const sc = scan(src);
+  const dt = performance.now() - t0;
+  const sw = sc.tokens.filter((t) => t.type === 'colorsw');
+  assert.equal(sw.length, 204);
+  const endDoc = src.indexOf('\\end{document}');
+  assert.equal(src.slice(sw[0].to, sw[0].scopeTo), ' outer \\verb|}| {\\color{blue} inner } still red');
+  assert.equal(src.slice(sw[1].to, sw[1].scopeTo), ' inner ');
+  const endQuote = src.indexOf('\\end{quote}');
+  assert.equal(sw[2].scopeTo, endQuote);
+  assert.equal(sw[3].scopeTo, endQuote);
+  for (let i = 4; i < sw.length; i++) assert.equal(sw[i].scopeTo, endDoc);
+  assert.ok(dt < 20, `200 top-level \\color scan took ${dt.toFixed(1)} ms`);
+});

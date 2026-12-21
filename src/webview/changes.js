@@ -92,7 +92,7 @@ export const diffField = StateField.define({
     let { base, baseStr, changes } = v, fresh = false;
     for (const e of tr.effects) {
       if (!e.is(setDiffBase)) continue;
-      baseStr = e.value == null ? null : e.value;
+      baseStr = e.value == null ? null : e.value.replace(/^\uFEFF/, '');
       base = baseStr == null ? null : Text.of(baseStr.split('\n'));
       changes = base ? textDiff(baseStr, tr.newDoc.toString()) : [];
       fresh = true;

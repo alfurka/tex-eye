@@ -1,7 +1,7 @@
 // Turns the scanned token list into CodeMirror decorations: rendered math, headings,
 // reference chips, tables, list bullets. Anything the cursor touches falls back to source.
 import { Decoration, WidgetType, EditorView, showTooltip } from '@codemirror/view';
-import { StateField, StateEffect } from '@codemirror/state';
+import { StateField, StateEffect, MapMode } from '@codemirror/state';
 import { scan, number, softBreaks, LIST_ENVS, HIDE, HIDE_RAW, FLOATS, SUBFLOATS } from './latex.js';
 import { renderMath, texToHtml, tabularHtml, titleHtml, inputHtml, referencesHtml, macroHtml, wrapParts, setMacros, esc, withGlue, isMathError, colorAttrs, renderGen } from './render.js';
 import { TikzWidget, tikzRefresh } from './tikz.js';
@@ -585,7 +585,7 @@ const tableCache = new Map();
 let tableSig = null;        // signature of state the cached tables were drawn with
 const bibTipCache = new Map();
 let bibTipSig = null;       // signature of state the cached .bib hover tooltips were drawn with
-const lastGood = new Map(); // display-math position -> last rendering that parsed, shown while a formula is mid-edit
+const decoGood = new WeakMap(); // DecorationSet -> Map<pos, { html, gen }> for display-math previews
 const decoMeta = new WeakMap(); // DecorationSet -> { preambleKey, checks } for selection-only skip
 
 function envKind(name, tok) {
@@ -638,7 +638,7 @@ function sameTouch(state, meta) {
   return true;
 }
 
-function build(state) {
+function build(state, prevGood = null) {
   const mode = state.field(modeField);
   if (mode.source) return Decoration.none;
   const { sc, ctx, flow, pre, labelSig } = state.field(parseField);
@@ -650,6 +650,7 @@ function build(state) {
   const marks = [];          // mark + line decorations
   const reps = [];           // replace / widget decorations: {from, to, deco}
   const lines = new Map();   // line.from -> { cls: [], indent, style }
+  let nextGood = null;       // display-math last-good HTML map, created only when a display formula is touched
 
   const focused = state.field(focusField);
   const checks = [];
@@ -776,20 +777,23 @@ function build(state) {
         const o = own(t.from, t.to);
         const rev = touch(o ? o.from : t.from, o ? o.to : t.to);
         const html = renderMath(t.tex, true);
-        let preview = html, stale = '';
-        if (isMathError(html)) {
-          const g = lastGood.get(t.from);
-          if (g) { preview = g; stale = ' tv-stale'; }
-        } else {
-          if (lastGood.size > 400) lastGood.clear();
-          lastGood.set(t.from, html);
-        }
         const rows = (t.tex.match(/\\\\/g) || []).length + 1;
         const est = 34 + rows * 30;
         if (!rev) {
           if (o) widget(o.from, o.to, new HtmlWidget(html, 'tv-display' + ctxClass(t.from), 'div', est, ctxAttrs(t.from)), true);
           else widget(t.from, t.to, new HtmlWidget(html, 'tv-display tv-display-inline'));
         } else {
+          let preview = html, stale = '';
+          if (isMathError(html)) {
+            const g = prevGood && prevGood.get(t.from);
+            if (g && g.gen === renderGen) {
+              preview = g.html;
+              stale = ' tv-stale';
+              (nextGood || (nextGood = new Map())).set(t.from, g);
+            }
+          } else {
+            (nextGood || (nextGood = new Map())).set(t.from, { html, gen: renderGen });
+          }
           const l2 = doc.lineAt(t.to);
           if (o) eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line'));
           else mark(t.from, t.to, 'tv-src tv-math-src');
@@ -1283,6 +1287,7 @@ function build(state) {
   }
   const deco = Decoration.set(out, true);
   if (focused && deco !== Decoration.none) decoMeta.set(deco, { preambleKey: preState.key, checks });
+  if (nextGood && deco !== Decoration.none) decoGood.set(deco, nextGood);
   return deco;
 }
 
@@ -1293,18 +1298,27 @@ export const decoField = StateField.define({
     const ext = tr.state.field(externalField);
     const mode = tr.state.field(modeField);
     const focused = tr.state.field(focusField);
-    if (tr.docChanged ||
-        tr.startState.field(parseField) !== tr.state.field(parseField) ||
-        tr.startState.field(modeField) !== mode ||
-        tr.startState.field(focusField) !== focused ||
-        prevExt.assetGen !== ext.assetGen ||
-        tr.effects.some((e) => e.is(tikzRefresh))) {
-      return build(tr.state);
+    const needsRebuild = tr.docChanged ||
+      tr.startState.field(parseField) !== tr.state.field(parseField) ||
+      tr.startState.field(modeField) !== mode ||
+      tr.startState.field(focusField) !== focused ||
+      prevExt.assetGen !== ext.assetGen ||
+      tr.effects.some((e) => e.is(tikzRefresh));
+    if (!needsRebuild) {
+      if (!tr.selection || mode.source || !focused) return v;
+      const meta = decoMeta.get(v);
+      if (meta && sameTouch(tr.state, meta)) return v;
     }
-    if (!tr.selection || mode.source || !focused) return v;
-    const meta = decoMeta.get(v);
-    if (meta && sameTouch(tr.state, meta)) return v;
-    return build(tr.state);
+    let prevGood = decoGood.get(v) || null;
+    if (prevGood && tr.docChanged) {
+      const mapped = new Map();
+      for (const [pos, entry] of prevGood) {
+        const p = tr.changes.mapPos(pos, 1, MapMode.TrackAfter);
+        if (p != null) mapped.set(p, entry);
+      }
+      prevGood = mapped.size ? mapped : null;
+    }
+    return build(tr.state, prevGood);
   },
   provide: (f) => EditorView.decorations.from(f),
 });

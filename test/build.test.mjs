@@ -118,3 +118,18 @@ test('run deletes nullish env vars, decodes split UTF-8, guards throwing write, 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('spawnSpec wraps Windows .cmd/.bat tools via cmd.exe with quoted arguments', () => {
+  const exe = { command: 'pdflatex.exe', args: ['-interaction=nonstopmode', 'my file.tex'] };
+  assert.deepEqual(build.spawnSpec(exe, 'win32'), [exe.command, exe.args, {}]);
+  const cmd = { command: 'C:\\Program Files\\TeX\\latexmk.cmd', args: ['-pdf', 'a & b.tex', 'say "hi"', ''] };
+  assert.deepEqual(build.spawnSpec(cmd, 'linux'), [cmd.command, cmd.args, {}]);
+  const [line, args, extra] = build.spawnSpec(cmd, 'win32');
+  assert.equal(line, '"C:\\Program Files\\TeX\\latexmk.cmd" -pdf "a & b.tex" "say ""hi""" ""');
+  assert.deepEqual(args, []);
+  assert.deepEqual(extra, { shell: true, windowsVerbatimArguments: true });
+  const bat = { command: 'build.BAT', args: ['%DOC%'] };
+  assert.equal(build.spawnSpec(bat, 'win32')[0], 'build.BAT "%DOC%"');
+  assert.equal(build.winQuote('plain-arg.tex'), 'plain-arg.tex');
+  assert.equal(build.winQuote(''), '""');
+});

@@ -125,6 +125,17 @@ function applyRemote(version, text) {
 function onReject(msg) {
   // A rejection for an edit that was already folded back (after a sync) carries nothing new.
   if (!inflight || msg.seq !== inflightSeq || msg.version < confirmedVersion) return;
+  if (msg.fatal) {
+    if (timer) { clearTimeout(timer); timer = null; }
+    inflight = null;
+    unsent = null;
+    rejectCount = 0;
+    confirmedVersion = msg.version;
+    const reset = diffChange(view.state.doc, msg.text);
+    if (!reset.empty) view.dispatch({ changes: reset, annotations: remote.of(true) });
+    confirmedDoc = view.state.doc;
+    return;
+  }
   applyRemote(msg.version, msg.text);
 }
 
