@@ -1,8 +1,10 @@
 # <img src="icon.png" alt="TeX Eye logo" width="40" align="absmiddle" /> TeX Eye
 
 [![CI](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml/badge.svg)](https://github.com/alfurka/tex-eye/actions/workflows/ci.yml)
-[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/AliFurkanKalay.tex-eye?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
-[![Installs](https://img.shields.io/visual-studio-marketplace/i/AliFurkanKalay.tex-eye)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
+[![VS Code Marketplace](https://vsmarketplacebadges.dev/version-short/AliFurkanKalay.tex-eye.svg)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
+[![Installs](https://vsmarketplacebadges.dev/installs-short/AliFurkanKalay.tex-eye.svg)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
+[![Open VSX](https://img.shields.io/open-vsx/v/AliFurkanKalay/tex-eye?label=Open%20VSX)](https://open-vsx.org/extension/AliFurkanKalay/tex-eye)
+[![Open VSX downloads](https://img.shields.io/open-vsx/dt/AliFurkanKalay/tex-eye?label=Open%20VSX%20downloads)](https://open-vsx.org/extension/AliFurkanKalay/tex-eye)
 
 A visual LaTeX and Markdown editor for VS Code. You edit the real `.tex` or `.md` file directly, while everything outside the cursor renders in place: math, headings, theorems, tables, figures, TikZ diagrams, citations, and git changes.
 
