@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="90" viewBox="0 0 320 90">
+  <rect x="1" y="1" width="318" height="88" rx="6" fill="#f6f8fa" stroke="#d0d7de"/>
+  <rect x="24" y="24" width="76" height="42" rx="5" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="62" y="50" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#1f2328">Input</text>
+  <line x1="100" y1="45" x2="122" y2="45" stroke="#57606a" stroke-width="1.5"/>
+  <polygon points="122,41 130,45 122,49" fill="#57606a"/>
+  <rect x="130" y="24" width="76" height="42" rx="5" fill="#ffffff" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="168" y="50" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#1f2328">KaTeX</text>
+  <line x1="206" y1="45" x2="228" y2="45" stroke="#57606a" stroke-width="1.5"/>
+  <polygon points="228,41 236,45 228,49" fill="#57606a"/>
+  <rect x="236" y="24" width="60" height="42" rx="5" fill="#ffffff" stroke="#8250df" stroke-width="1.5"/>
+  <text x="266" y="50" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#1f2328">Diff</text>
+</svg>

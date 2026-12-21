@@ -20,9 +20,9 @@ const texDir = path.dirname(texFile);
 fs.mkdirSync(outDir, { recursive: true });
 // aux labels, bibliography and \\input tables, gathered exactly as the extension host does
 const project = createRequire(import.meta.url)('../lib/project.js');
-// VS Code sends LF-normalized document offsets, including for CRLF files.
+const isMd = /\.(?:md|markdown)$/i.test(texFile);
 const documentText = fs.readFileSync(texFile, 'utf8').replace(/\r\n/g, '\n');
-const external = await project.gatherExternal(texFile, documentText);
+const external = isMd ? { aux: {}, bib: {}, rootPreamble: '', inputs: {} } : await project.gatherExternal(texFile, documentText);
 
 const MIME = {
   '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
@@ -48,7 +48,7 @@ window.acquireVsCodeApi = () => ({
   postMessage(m) {
     const h = window.__host; h.log.push(m);
     const send = (x) => setTimeout(() => window.postMessage(x, '*'), 5);
-    if (m.type === 'ready') send(Object.assign({ type: 'init', text: h.text, version: h.version, baseUri: '/doc' }, window.__EXT__));
+    if (m.type === 'ready') send(Object.assign({ type: 'init', lang: window.__LANG__, text: h.text, version: h.version, baseUri: '/doc' }, window.__EXT__));
     if (m.type === 'editInput') {
       const ext = window.__EXT__, cur = ext.inputs[m.path];
       if (cur != null && cur.slice(m.from, m.to) === m.expect) ext.inputs[m.path] = cur.slice(0, m.from) + m.insert + cur.slice(m.to);
@@ -97,7 +97,7 @@ const logs = [];
 page.on('console', (m) => logs.push(`[${m.type()}] ${m.text()}`));
 page.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}`));
 page.on('requestfailed', (r) => logs.push(`[requestfailed] ${r.url()}`));
-await page.evaluateOnNewDocument((t, ext) => { window.__TEX__ = t; window.__EXT__ = ext; }, documentText, external);
+await page.evaluateOnNewDocument((t, ext, lang) => { window.__TEX__ = t; window.__EXT__ = ext; window.__LANG__ = lang; }, documentText, external, isMd ? 'md' : 'tex');
 await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle0' });
 await page.waitForFunction(() => window.__tv && window.__tv.view, { timeout: 10000 });
 await page.evaluate(() => document.fonts.ready);

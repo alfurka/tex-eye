@@ -292,14 +292,19 @@ export function removedHtml(text, ctx) {
   let t = withPara.replace(/\s+/g, ' ');
   if (t.length > 1500) t = t.slice(0, 900) + ' … ' + t.slice(-400);       // a section that went: its start and its end
   else {
-    // Keep single newlines when an unescaped '%' appears so comments terminate at EOL instead of swallowing later text.
-    const candidate = /(?:^|[^\\])(?:\\\\)*%/.test(withPara) ? withPara.replace(/[ \t]+/g, ' ') : t;
-    const src = whole(candidate);
-    if (src) {
-      try {
-        const html = texToHtml(src, ctx);
-        if (html && /\S/.test(html.replace(/<[^>]*>/g, ''))) return html.includes('\n') ? html.replace(/\s*\n\s*/g, ' ') : html;
-      } catch (_e) { /* as source, below */ }
+    if (ctx && ctx.lang === 'md' && ctx.mdInlineToHtml) {
+      const html = ctx.mdInlineToHtml(t);
+      if (html && /\S/.test(html.replace(/<[^>]*>/g, ''))) return html;
+    } else {
+      // Keep single newlines when an unescaped '%' appears so comments terminate at EOL instead of swallowing later text.
+      const candidate = /(?:^|[^\\])(?:\\\\)*%/.test(withPara) ? withPara.replace(/[ \t]+/g, ' ') : t;
+      const src = whole(candidate);
+      if (src) {
+        try {
+          const html = texToHtml(src, ctx);
+          if (html && /\S/.test(html.replace(/<[^>]*>/g, ''))) return html.includes('\n') ? html.replace(/\s*\n\s*/g, ' ') : html;
+        } catch (_e) { /* as source, below */ }
+      }
     }
   }
   return esc(t);
@@ -356,7 +361,7 @@ function ownerSpan(tokens, from, to) {
   for (const t of tokens) {
     // colorsw may start its hidden opening brace 1 char before t.from (`t.open.from === t.from - 1`)
     if (t.from > from + 1) break;
-    if ((t.type === 'style' || t.type === 'section') && t.inner && t.inner.to > t.inner.from) {
+    if ((t.type === 'style' || t.type === 'section' || t.type === 'md-heading' || t.type === 'md-link') && t.inner && t.inner.to > t.inner.from) {
       if (t.to < to) continue;
       const inOpen = t.open && t.open.from <= from && to <= t.open.to;
       const inClose = t.close && t.close.from <= from && to <= t.close.to;

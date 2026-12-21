@@ -20,6 +20,7 @@ function isInsideDir(filePath, rootDir) {
 }
 
 const pathKey = (p) => { const r = path.resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; };
+const isMarkdown = (document) => /\.(?:md|markdown)$/i.test((document.uri && document.uri.fsPath) || document.fileName || '');
 
 let activeProvider = null;
 
@@ -110,7 +111,7 @@ function normOffset(document, pos) {
 // ---------------------------------------------------------------- project files (aux, bib, inputs, root preamble)
 
 async function gatherExternal(document) {
-  if (document.uri.scheme !== 'file') return { aux: {}, bib: {}, rootPreamble: '', inputs: {}, inputFiles: {}, preambleFiles: [], rootDir: null };
+  if (document.uri.scheme !== 'file' || isMarkdown(document)) return { aux: {}, bib: {}, rootPreamble: '', inputs: {}, inputFiles: {}, preambleFiles: [], rootDir: null };
   const file = document.uri.fsPath, text = document.getText();
   let outDir = vscode.workspace.getConfiguration('latex-workshop', document.uri).get('latex.outDir');
   if (typeof outDir === 'string' && outDir && outDir !== '%DIR%') {
@@ -209,13 +210,16 @@ class TexEyeProvider {
     );
 
     if (document.uri.scheme === 'file') {
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(docDir, '**/*.{aux,bib,tex,sty,cls,txt,pdf,png,jpg,jpeg,svg,gif,webp,bmp}'));
+      const md = isMarkdown(document);
+      const pattern = md
+        ? '**/*.{pdf,png,jpg,jpeg,svg,gif,webp,bmp}'
+        : '**/*.{aux,bib,tex,sty,cls,txt,pdf,png,jpg,jpeg,svg,gif,webp,bmp}';
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(docDir, pattern));
       const onFile = (uri) => {
         const rel = path.relative(docDir.fsPath, uri.fsPath).split(path.sep).join('/');
         const fk = pathKey(uri.fsPath);
         // a .txt counts when the preamble pulls it in: macros written out by a statistics script
-        if (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(fk) || st.inputFileSet.has(fk)) this.scheduleRefresh(st, 400);
+        if (!md && (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(fk) || st.inputFileSet.has(fk))) this.scheduleRefresh(st, 400);
         else if (/\.txt$/i.test(rel)) return;
         else {
           st.changedAssets.add(rel);
@@ -261,6 +265,7 @@ class TexEyeProvider {
       case 'ready': {
         st.ready = true;
         const { document, panel } = st;
+        const md = isMarkdown(document);
         let cursor = null;
         const ed = vscode.window.visibleTextEditors.find((e) => e.document === document);
         if (ed) {
@@ -268,12 +273,12 @@ class TexEyeProvider {
           if (off > 0) cursor = off;
         }
         panel.webview.postMessage({
-          type: 'init', externalPending: true, text: normText(document), version: document.version, cursor,
+          type: 'init', lang: md ? 'md' : 'tex', externalPending: !md, text: normText(document), version: document.version, cursor,
           baseUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(document.uri, '..')).toString(),
           aux: {}, bib: {}, rootPreamble: '', inputs: {},
         });
         st.externalSig = null;               // a reloaded page starts without external data or git base
-        this.scheduleRefresh(st, 0);
+        if (!md) this.scheduleRefresh(st, 0);
         st.base = undefined;
         this.refreshBase(st);
         break;
@@ -288,6 +293,11 @@ class TexEyeProvider {
         break;
       case 'open':
         this.openRelative(st, m.path).catch((e) => this.writeLog('open failed: ' + (e && e.stack || e)));
+        break;
+      case 'openExternal':
+        if (typeof m.url === 'string' && /^https?:\/\//i.test(m.url)) {
+          vscode.env.openExternal(vscode.Uri.parse(m.url));
+        }
         break;
       case 'editInput':
         st.queue = st.queue.then(() => this.editInput(st, m)).catch((e) => this.writeLog('table edit failed: ' + (e && e.stack || e)));
@@ -389,11 +399,13 @@ class TexEyeProvider {
   }
 
   onDocSaved(document) {
+    if (isMarkdown(document)) return;
     const file = document.uri.scheme === 'file' ? document.uri.fsPath : null;
     const fk = file ? pathKey(file) : null;
     const savedDir = file ? path.dirname(file) : null;
     const isTexLike = /\.(tex|ltx|bib|sty|cls)$/i.test(document.fileName);
     for (const st of this.panels) {
+      if (isMarkdown(st.document)) continue;
       if (st.document === document) { this.scheduleRefresh(st, 300); continue; }
       if (!file) continue;
       if (st.inputFileSet.has(fk) || st.preambleFileSet.has(fk)) { this.scheduleRefresh(st, 300); continue; }
@@ -416,7 +428,7 @@ class TexEyeProvider {
     if (this.quietSave || vscode.window.activeTextEditor?.document === document) return; // LaTeX Workshop takes this save itself
     if (!vscode.workspace.getConfiguration('texEye').get('buildOnSave', true)) return;
     const st = [...this.panels].find((s) => s.panel.active);
-    if (!st || st.document.uri.scheme !== 'file') return;
+    if (!st || st.document.uri.scheme !== 'file' || isMarkdown(st.document)) return;
     // the file in the visual editor, or one it \input's (a table cell edited there is saved to its own file)
     if (st.document !== document && !(document.uri.scheme === 'file' && st.inputFileSet.has(pathKey(document.uri.fsPath)))) return;
     const lw = vscode.workspace.getConfiguration('latex-workshop', st.document.uri);
@@ -436,6 +448,10 @@ class TexEyeProvider {
   async buildCommand() {
     const st = this.activePanel();
     if (!st || st.document.uri.scheme !== 'file') return;
+    if (isMarkdown(st.document)) {
+      vscode.window.showInformationMessage('TeX Eye: build is only available for LaTeX (.tex) files.');
+      return;
+    }
     if (st.document.isDirty) {
       this.quietSave = true;                 // this save is followed by the build asked for, not by one of its own
       let saved = false;
@@ -665,7 +681,7 @@ class TexEyeProvider {
       if (!known && !roots.some((r) => isInsideDir(p, r)) && (path.isAbsolute(rel) || !/\.tex$/i.test(p))) continue;
       try { if (!(await fs.promises.stat(p)).isFile()) continue; } catch { continue; }
       const uri = vscode.Uri.file(p);
-      if (/\.tex$/i.test(p)) await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
+      if (/\.(?:tex|md|markdown)$/i.test(p)) await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
       else await vscode.commands.executeCommand('vscode.open', uri);
       return;
     }

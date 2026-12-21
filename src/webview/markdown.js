@@ -1,0 +1,667 @@
+// Lightweight Markdown scanner & inline HTML renderer for TeX Eye's visual editor.
+// Produces a position-sorted token list compatible with decorate.js and changes.js:
+// YAML frontmatter (collapsible), headings, bold/italic/strikethrough, inline & fenced code,
+// inline & display KaTeX math, links/autolinks, images, lists & task checkboxes, blockquotes,
+// horizontal rules, GFM pipe tables, and backslash escapes.
+import { renderMath, esc } from './render.js';
+
+const EMPTY_META = {
+  defs: [], theorems: {}, title: null, author: null, date: undefined,
+  numberWithin: {}, resetWithin: {}, graphicsPaths: [], bibFiles: [], crefNames: {}, the: {}, counters: {},
+  textMacros: {}, wrapMacros: {}, colors: {}, svgnames: false, hlColor: null, rowMacros: {},
+  tikzSetup: '', tikzPlots: '', colorSig: 'md', metaSig: 'md',
+};
+
+const MD_ESCAPE = /^\\[\\`*_{}\[\]()#+\-.!~$|>]/;
+const FENCE_OPEN = /^([ \t]{0,3})(`{3,}|~{3,})([^\n]*)$/;
+const ATX_HEAD = /^([ \t]{0,3}(#{1,6})[ \t]+)(.+?)([ \t]+#+[ \t]*)?$/;
+const HR_RE = /^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
+const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/;
+const QUOTE_RE = /^([ \t]{0,3}(?:>[ \t]?)+)/;
+const TASK_RE = /^([ \t]*)([-*+])[ \t]+\[([ xX])\][ \t]+/;
+const UL_RE = /^([ \t]*)([-*+])[ \t]+/;
+const OL_RE = /^([ \t]*)(\d+[.)])[ \t]+/;
+
+const isWord = (ch) => !!ch && /[\p{L}\p{N}_]/u.test(ch);
+const indentOf = (ws) => Math.min(6, Math.floor(ws.replace(/\t/g, '  ').length / 2) + 1);
+
+/** Split a GFM table row into trimmed cell strings, honoring escaped pipes \| and code spans. */
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !isEscapedChar(s, s.length - 1)) s = s.slice(0, -1);
+  const cells = [];
+  let start = 0, ticks = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '`') {
+      let n = 1;
+      while (s[i + n] === '`') n++;
+      if (ticks === 0) ticks = n;
+      else if (n === ticks) ticks = 0;
+      i += n - 1;
+      continue;
+    }
+    if (c === '|' && ticks === 0) {
+      cells.push(s.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  cells.push(s.slice(start).trim());
+  return cells;
+}
+
+function isEscapedChar(s, pos) {
+  let n = 0;
+  for (let i = pos - 1; i >= 0 && s.charCodeAt(i) === 92; i--) n++;
+  return (n & 1) === 1;
+}
+
+/** Find matching closing delimiter run `delim` inside text[from..to), ignoring escaped chars and code spans. */
+function findInlineClose(text, from, to, delim, checkBoundary = false) {
+  const len = delim.length;
+  const first = delim.charCodeAt(0);
+  let i = from;
+  while (i + len <= to) {
+    const c = text.charCodeAt(i);
+    if (c === 92) { i += 2; continue; }
+    if (c === 96) {
+      let t = 1;
+      while (i + t < to && text.charCodeAt(i + t) === 96) t++;
+      let j = i + t;
+      while (j < to) {
+        if (text.charCodeAt(j) === 96) {
+          let t2 = 1;
+          while (j + t2 < to && text.charCodeAt(j + t2) === 96) t2++;
+          if (t2 === t) { i = j + t2; break; }
+          j += t2; continue;
+        }
+        j++;
+      }
+      if (j >= to) i += t;
+      continue;
+    }
+    if (c === first && text.startsWith(delim, i)) {
+      const prev = text[i - 1], next = text[i + len];
+      const okSpace = !/\s/.test(prev || '');
+      const okWord = !checkBoundary || !isWord(next);
+      // Avoid matching '**' as the close of '*' when '***' occurs at a different nesting level.
+      const extraStar = len === 1 && (first === 42 || first === 95) && (text.charCodeAt(i + 1) === first);
+      if (okSpace && okWord && !extraStar) return i;
+      if (extraStar) {
+        let run = 1;
+        while (i + run < to && text.charCodeAt(i + run) === first) run++;
+        // Allow `***` to close inner `*` inside `**`? Keep simple: skip full run only if not ending exact match.
+        i += run;
+        continue;
+      }
+    }
+    i++;
+  }
+  return -1;
+}
+
+/** Parse destination URL starting at `(` inside text[openParen..to); returns { url, closeParen } or null. */
+function parseLinkTarget(text, openParen, to) {
+  if (text[openParen] !== '(') return null;
+  let i = openParen + 1;
+  while (i < to && (text[i] === ' ' || text[i] === '\t')) i++;
+  if (i >= to) return null;
+  let url = '';
+  if (text[i] === '<') {
+    const end = text.indexOf('>', i + 1);
+    if (end < 0 || end >= to) return null;
+    url = text.slice(i + 1, end);
+    i = end + 1;
+  } else {
+    const start = i;
+    let depth = 0;
+    for (; i < to; i++) {
+      const c = text[i];
+      if (c === '\\') { i++; continue; }
+      if (c === '(') depth++;
+      else if (c === ')') { if (depth === 0) break; depth--; }
+      else if (c === ' ' || c === '\t') break;
+    }
+    url = text.slice(start, i);
+  }
+  while (i < to && (text[i] === ' ' || text[i] === '\t')) i++;
+  // Optional quoted title: "title" or 'title'
+  if (i < to && (text[i] === '"' || text[i] === "'")) {
+    const q = text[i++];
+    for (; i < to; i++) {
+      if (text[i] === '\\') { i++; continue; }
+      if (text[i] === q) { i++; break; }
+    }
+    while (i < to && (text[i] === ' ' || text[i] === '\t')) i++;
+  }
+  if (i >= to || text[i] !== ')') return null;
+  return { url, closeParen: i };
+}
+
+/** Find closing `]` matching `[` at text[start], skipping escapes and inline code spans. */
+function findBracketClose(text, start, to) {
+  let depth = 0;
+  for (let i = start; i < to; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 92) { i++; continue; }
+    if (c === 96) {
+      let t = 1;
+      while (i + t < to && text.charCodeAt(i + t) === 96) t++;
+      let j = i + t, found = -1;
+      while (j < to) {
+        if (text.charCodeAt(j) === 96) {
+          let t2 = 1;
+          while (j + t2 < to && text.charCodeAt(j + t2) === 96) t2++;
+          if (t2 === t) { found = j + t2; break; }
+          j += t2; continue;
+        }
+        j++;
+      }
+      if (found >= 0) { i = found - 1; continue; }
+      i += t - 1; continue;
+    }
+    if (c === 91) depth++;
+    else if (c === 93 && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Find closing `$` for inline math using Pandoc/KaTeX currency-safe rules. */
+function findInlineDollar(text, start, to) {
+  const first = text[start];
+  if (!first || first === ' ' || first === '\t' || first === '\n') return -1;
+  for (let i = start; i < to; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 92) { i++; continue; }
+    if (c === 36) {
+      const prev = text[i - 1];
+      const next = text[i + 1];
+      if (prev && prev !== ' ' && prev !== '\t' && !(next >= '0' && next <= '9') && i > start) {
+        return i;
+      }
+      return -1;
+    }
+  }
+  return -1;
+}
+
+/** Scan Markdown inline constructs in text[from..to). */
+function scanInline(text, from, to, push) {
+  let i = from;
+  while (i < to) {
+    const c = text.charCodeAt(i);
+
+    // Backslash escape or \( ... \) inline math
+    if (c === 92 && i + 1 < to) {
+      if (text.charCodeAt(i + 1) === 40) { // \(
+        let j = i + 2, found = -1;
+        while (j + 1 < to) {
+          if (text.charCodeAt(j) === 92 && text.charCodeAt(j + 1) === 41) { found = j; break; }
+          if (text.charCodeAt(j) === 92) j += 2; else j++;
+        }
+        if (found > i + 2) {
+          const body = { from: i + 2, to: found };
+          push({ type: 'math', display: false, from: i, to: found + 2, body, tex: text.slice(body.from, body.to) });
+          i = found + 2;
+          continue;
+        }
+      }
+      if (MD_ESCAPE.test(text.slice(i, i + 2))) {
+        push({ type: 'md-escape', from: i, to: i + 2, ch: text[i + 1] });
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Inline code span: `...`, ``...``, etc.
+    if (c === 96) {
+      let ticks = 1;
+      while (i + ticks < to && text.charCodeAt(i + ticks) === 96) ticks++;
+      let j = i + ticks, found = -1;
+      while (j < to) {
+        if (text.charCodeAt(j) === 96) {
+          let t2 = 1;
+          while (j + t2 < to && text.charCodeAt(j + t2) === 96) t2++;
+          if (t2 === ticks) { found = j; break; }
+          j += t2;
+          continue;
+        }
+        j++;
+      }
+      if (found >= 0) {
+        const end = found + ticks;
+        push({
+          type: 'style', kind: 'md-code', from: i, to: end,
+          open: { from: i, to: i + ticks }, close: { from: found, to: end },
+          inner: { from: i + ticks, to: found },
+        });
+        i = end;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+
+    // Display $$...$$ on a single line or inline $...$
+    if (c === 36) {
+      if (text.charCodeAt(i + 1) === 36) {
+        const close = text.indexOf('$$', i + 2);
+        if (close > i + 2 && close + 2 <= to) {
+          const body = { from: i + 2, to: close };
+          push({ type: 'math', display: true, from: i, to: close + 2, body, tex: text.slice(body.from, body.to) });
+          i = close + 2;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      const close = findInlineDollar(text, i + 1, to);
+      if (close > i + 1) {
+        const body = { from: i + 1, to: close };
+        push({ type: 'math', display: false, from: i, to: close + 1, body, tex: text.slice(body.from, body.to) });
+        i = close + 1;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Image ![alt](url)
+    if (c === 33 && text.charCodeAt(i + 1) === 91) {
+      const rb = findBracketClose(text, i + 1, to);
+      if (rb > i + 1 && text.charCodeAt(rb + 1) === 40) {
+        const target = parseLinkTarget(text, rb + 1, to);
+        if (target) {
+          push({ type: 'md-image', from: i, to: target.closeParen + 1, alt: text.slice(i + 2, rb), url: target.url });
+          i = target.closeParen + 1;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    // Link [label](url)
+    if (c === 91) {
+      const rb = findBracketClose(text, i, to);
+      if (rb > i && text.charCodeAt(rb + 1) === 40) {
+        const target = parseLinkTarget(text, rb + 1, to);
+        if (target) {
+          const labelFrom = i + 1, labelTo = rb;
+          push({
+            type: 'md-link', from: i, to: target.closeParen + 1, url: target.url,
+            open: { from: i, to: labelFrom }, close: { from: labelTo, to: target.closeParen + 1 },
+            inner: { from: labelFrom, to: labelTo },
+          });
+          scanInline(text, labelFrom, labelTo, push);
+          i = target.closeParen + 1;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    // Autolink <https://...> or <http://...>
+    if (c === 60) {
+      const gt = text.indexOf('>', i + 1);
+      if (gt > i + 1 && gt < to) {
+        const candidate = text.slice(i + 1, gt);
+        if (/^https?:\/\/\S+$/i.test(candidate)) {
+          push({ type: 'md-autolink', from: i, to: gt + 1, url: candidate });
+          i = gt + 1;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    // Strikethrough ~~...~~
+    if (c === 126 && text.charCodeAt(i + 1) === 126) {
+      if (i + 2 < to && !/\s/.test(text[i + 2])) {
+        const close = findInlineClose(text, i + 2, to, '~~', false);
+        if (close > i + 2) {
+          push({
+            type: 'style', kind: 'strike', from: i, to: close + 2,
+            open: { from: i, to: i + 2 }, close: { from: close, to: close + 2 },
+            inner: { from: i + 2, to: close },
+          });
+          scanInline(text, i + 2, close, push);
+          i = close + 2;
+          continue;
+        }
+      }
+      i += 2;
+      continue;
+    }
+
+    // Bold+Italic / Bold / Italic (* or _)
+    if (c === 42 || c === 95) {
+      const isUnder = c === 95;
+      let run = 1;
+      while (i + run < to && text.charCodeAt(i + run) === c) run++;
+      if (run <= 3 && (!isUnder || !isWord(text[i - 1])) && i + run < to && !/\s/.test(text[i + run])) {
+        const kind = run === 3 ? 'bi' : run === 2 ? 'b' : 'em';
+        const delim = text.slice(i, i + run);
+        const close = findInlineClose(text, i + run, to, delim, isUnder);
+        if (close > i + run) {
+          push({
+            type: 'style', kind, from: i, to: close + run,
+            open: { from: i, to: i + run }, close: { from: close, to: close + run },
+            inner: { from: i + run, to: close },
+          });
+          scanInline(text, i + run, close, push);
+          i = close + run;
+          continue;
+        }
+      }
+      i += run;
+      continue;
+    }
+
+    i++;
+  }
+}
+
+/** Collect line descriptors { from, to, text } for text starting at `offset`. */
+function lineAt(text, pos) {
+  const nl = text.indexOf('\n', pos);
+  const to = nl < 0 ? text.length : nl;
+  const line = text.slice(pos, to);
+  return { from: pos, to, text: line, next: nl < 0 ? text.length : nl + 1 };
+}
+
+/** Parse optional YAML frontmatter starting at offset 0. Returns bodyFrom offset. */
+function findFrontmatterEnd(text) {
+  if (!/^---[ \t]*\r?\n/.test(text)) return 0;
+  const first = lineAt(text, 0);
+  let pos = first.next;
+  while (pos < text.length) {
+    const l = lineAt(text, pos);
+    if (/^(?:---|\.\.\.)[ \t]*\r?$/.test(l.text)) return l.next;
+    pos = l.next;
+  }
+  return 0;
+}
+
+/** Scan a line body (after optional blockquote prefix) for heading/hr/list/inline. */
+function scanLineContent(text, from, to, push) {
+  const line = text.slice(from, to);
+  if (!line.trim()) return;
+  if (HR_RE.test(line)) {
+    push({ type: 'md-hr', from, to });
+    return;
+  }
+  const hm = ATX_HEAD.exec(line);
+  if (hm) {
+    const innerFrom = from + hm[1].length;
+    const innerTo = innerFrom + hm[3].length;
+    push({
+      type: 'md-heading', level: hm[2].length, from, to,
+      open: { from, to: innerFrom }, close: { from: innerTo, to },
+      inner: { from: innerFrom, to: innerTo },
+    });
+    scanInline(text, innerFrom, innerTo, push);
+    return;
+  }
+  const tm = TASK_RE.exec(line);
+  if (tm) {
+    const prefixEnd = from + tm[0].length;
+    const checkFrom = from + tm[0].indexOf('[') + 1;
+    push({
+      type: 'md-item', kind: 'task', checked: tm[3] !== ' ',
+      checkFrom, checkTo: checkFrom + 1, from, to: prefixEnd, indent: indentOf(tm[1]),
+    });
+    scanInline(text, prefixEnd, to, push);
+    return;
+  }
+  const um = UL_RE.exec(line);
+  if (um) {
+    const prefixEnd = from + um[0].length;
+    push({ type: 'md-item', kind: 'ul', from, to: prefixEnd, indent: indentOf(um[1]) });
+    scanInline(text, prefixEnd, to, push);
+    return;
+  }
+  const om = OL_RE.exec(line);
+  if (om) {
+    const prefixEnd = from + om[0].length;
+    push({ type: 'md-item', kind: 'ol', marker: om[2], from, to: prefixEnd, indent: indentOf(om[1]) });
+    scanInline(text, prefixEnd, to, push);
+    return;
+  }
+  scanInline(text, from, to, push);
+}
+
+/**
+ * Scan a Markdown document into a flat, position-sorted token list matching scan()'s return shape.
+ */
+export function scanMarkdown(text) {
+  const n = text.length;
+  const tokens = [];
+  const push = (t) => { tokens.push(t); return t; };
+  const bodyFrom = findFrontmatterEnd(text);
+  let pos = bodyFrom;
+
+  while (pos < n) {
+    const l = lineAt(text, pos);
+    const trimmed = l.text.trim();
+
+    // 1. Fenced code block (``` or ~~~)
+    const fm = FENCE_OPEN.exec(l.text);
+    if (fm && (fm[2][0] !== '`' || !fm[3].includes('`'))) {
+      const ch = fm[2][0], len = fm[2].length;
+      const closeRe = new RegExp(`^[ \\t]{0,3}${ch}{${len},}[ \\t]*\\r?$`);
+      let cur = l.next, blockTo = l.to, closeFrom = l.to, closeTo = l.to;
+      while (cur < n) {
+        const nl = lineAt(text, cur);
+        if (closeRe.test(nl.text)) {
+          blockTo = nl.to;
+          closeFrom = nl.from;
+          closeTo = nl.to;
+          pos = nl.next;
+          break;
+        }
+        blockTo = nl.to;
+        cur = nl.next;
+        if (cur >= n) { pos = n; closeFrom = closeTo = blockTo; }
+      }
+      if (l.next >= n) pos = n;
+      push({
+        type: 'md-codeblock', from: l.from, to: blockTo,
+        lang: fm[3].trim().split(/\s+/)[0] || '',
+        openFrom: l.from, openTo: l.to, closeFrom, closeTo,
+      });
+      continue;
+    }
+
+    // 2. Display math: $$...$$ (single or multi-line) or \[...\]
+    if (trimmed.startsWith('$$')) {
+      const lead = l.text.indexOf('$$');
+      const startOff = l.from + lead;
+      const restClose = l.text.indexOf('$$', lead + 2);
+      if (restClose >= lead + 2 && restClose + 2 === l.text.trimEnd().length) {
+        const body = { from: startOff + 2, to: l.from + restClose };
+        push({ type: 'math', display: true, from: startOff, to: l.from + restClose + 2, body, tex: text.slice(body.from, body.to) });
+        pos = l.next;
+        continue;
+      }
+      if (trimmed === '$$' || trimmed.slice(2).trim().length >= 0 && restClose < 0) {
+        let cur = l.next, found = -1, endOff = -1;
+        while (cur < n) {
+          const nl = lineAt(text, cur);
+          const ci = nl.text.indexOf('$$');
+          if (ci >= 0) {
+            found = nl.from + ci;
+            endOff = found + 2;
+            pos = nl.next;
+            break;
+          }
+          cur = nl.next;
+        }
+        if (found >= 0) {
+          const body = { from: startOff + 2, to: found };
+          push({ type: 'math', display: true, from: startOff, to: endOff, body, tex: text.slice(body.from, body.to) });
+          continue;
+        }
+      }
+    }
+    if (trimmed.startsWith('\\[')) {
+      const lead = l.text.indexOf('\\[');
+      const startOff = l.from + lead;
+      const restClose = l.text.indexOf('\\]', lead + 2);
+      if (restClose >= lead + 2 && restClose + 2 === l.text.trimEnd().length) {
+        const body = { from: startOff + 2, to: l.from + restClose };
+        push({ type: 'math', display: true, from: startOff, to: l.from + restClose + 2, body, tex: text.slice(body.from, body.to) });
+        pos = l.next;
+        continue;
+      }
+      if (restClose < 0) {
+        let cur = l.next, found = -1, endOff = -1;
+        while (cur < n) {
+          const nl = lineAt(text, cur);
+          const ci = nl.text.indexOf('\\]');
+          if (ci >= 0) {
+            found = nl.from + ci;
+            endOff = found + 2;
+            pos = nl.next;
+            break;
+          }
+          cur = nl.next;
+        }
+        if (found >= 0) {
+          const body = { from: startOff + 2, to: found };
+          push({ type: 'math', display: true, from: startOff, to: endOff, body, tex: text.slice(body.from, body.to) });
+          continue;
+        }
+      }
+    }
+
+    // 3. GFM pipe table
+    if (l.text.includes('|') && l.next < n) {
+      const sepLine = lineAt(text, l.next);
+      if (sepLine.text.includes('|') && TABLE_SEP.test(sepLine.text)) {
+        const header = splitTableRow(l.text);
+        const aligns = splitTableRow(sepLine.text).map((c) => {
+          const left = c.startsWith(':'), right = c.endsWith(':');
+          return left && right ? 'center' : right ? 'right' : 'left';
+        });
+        const rows = [];
+        let lastTo = sepLine.to;
+        let cur = sepLine.next;
+        while (cur < n) {
+          const rl = lineAt(text, cur);
+          if (!rl.text.trim() || !rl.text.includes('|') || FENCE_OPEN.test(rl.text) || ATX_HEAD.test(rl.text)) break;
+          rows.push(splitTableRow(rl.text));
+          lastTo = rl.to;
+          cur = rl.next;
+        }
+        push({ type: 'md-table', from: l.from, to: lastTo, header, aligns, rows });
+        pos = cur;
+        continue;
+      }
+    }
+
+    // 4. Blockquote
+    const qm = QUOTE_RE.exec(l.text);
+    if (qm) {
+      const prefixEnd = l.from + qm[1].length;
+      const depth = (qm[1].match(/>/g) || []).length;
+      push({ type: 'md-quote', from: l.from, to: prefixEnd, lineFrom: l.from, lineTo: l.to, depth });
+      scanLineContent(text, prefixEnd, l.to, push);
+      pos = l.next;
+      continue;
+    }
+
+    // 5. Heading, HR, list item, or regular paragraph line
+    scanLineContent(text, l.from, l.to, push);
+    pos = l.next;
+  }
+
+  tokens.sort((a, b) => a.from - b.from || b.to - a.to);
+  return { tokens, envs: [], bodyFrom, tail: -1, meta: EMPTY_META, theoremNames: {}, titleSrc: {} };
+}
+
+/** Render a Markdown inline snippet to safe HTML (never passes raw HTML tags through). */
+export function mdInlineToHtml(src) {
+  const s = String(src || '');
+  const toks = [];
+  scanInline(s, 0, s.length, (t) => toks.push(t));
+  toks.sort((a, b) => a.from - b.from || b.to - a.to);
+
+  function renderRange(from, to) {
+    let html = '', at = from;
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      if (t.from < at) continue;
+      if (t.from >= to) break;
+      if (t.to > to) continue;
+      html += esc(s.slice(at, t.from));
+      switch (t.type) {
+        case 'math':
+          html += renderMath(t.tex, !!t.display);
+          break;
+        case 'md-escape':
+          html += esc(t.ch);
+          break;
+        case 'style':
+          if (t.kind === 'md-code') html += `<code class="tv-md-code">${esc(s.slice(t.inner.from, t.inner.to))}</code>`;
+          else if (t.kind === 'bi') html += `<strong><em>${renderRange(t.inner.from, t.inner.to)}</em></strong>`;
+          else if (t.kind === 'b') html += `<strong>${renderRange(t.inner.from, t.inner.to)}</strong>`;
+          else if (t.kind === 'em') html += `<em>${renderRange(t.inner.from, t.inner.to)}</em>`;
+          else if (t.kind === 'strike') html += `<del>${renderRange(t.inner.from, t.inner.to)}</del>`;
+          else html += renderRange(t.inner.from, t.inner.to);
+          break;
+        case 'md-link': {
+          const inner = renderRange(t.inner.from, t.inner.to);
+          const safe = /^https?:\/\//i.test(t.url) ? ` data-href="${esc(t.url)}"` : ` data-input="${esc(t.url)}"`;
+          html += `<span class="tv-link"${safe} title="${esc(t.url)}">${inner}</span>`;
+          break;
+        }
+        case 'md-autolink':
+          html += `<span class="tv-link tv-tt" data-href="${esc(t.url)}">${esc(t.url)}</span>`;
+          break;
+        case 'md-image':
+          html += `<span class="tv-input">${esc(t.alt || t.url)}</span>`;
+          break;
+        default:
+          html += esc(s.slice(t.from, t.to));
+      }
+      at = t.to;
+    }
+    html += esc(s.slice(at, to));
+    return html;
+  }
+  return renderRange(0, s.length);
+}
+
+/** Render a GFM pipe table token using TeX Eye's booktabs-style table classes. */
+export function mdTableHtml(tok) {
+  const cols = tok.header.length;
+  const alignStyle = (i) => {
+    const a = tok.aligns[i];
+    return a === 'center' || a === 'right' ? ` style="text-align:${a}"` : '';
+  };
+  let html = '<table class="tv-table tv-md-table"><thead><tr class="tv-rule-heavy">';
+  for (let i = 0; i < cols; i++) {
+    html += `<th${alignStyle(i)}>${mdInlineToHtml(tok.header[i] || '')}</th>`;
+  }
+  html += '</tr></thead><tbody>';
+  for (let r = 0; r < tok.rows.length; r++) {
+    const row = tok.rows[r];
+    const cls = [];
+    if (r === 0) cls.push('tv-rule-light');
+    if (r === tok.rows.length - 1) cls.push('tv-rule-bottom-heavy');
+    html += cls.length ? `<tr class="${cls.join(' ')}">` : '<tr>';
+    for (let i = 0; i < cols; i++) {
+      html += `<td${alignStyle(i)}>${mdInlineToHtml(row[i] || '')}</td>`;
+    }
+    html += '</tr>';
+  }
+  html += '</tbody></table>';
+  return html;
+}

@@ -142,17 +142,19 @@ function onReject(msg) {
 // ------------------------------------------------------------------ editing helpers
 
 const wrapWith = (cmd) => (v) => {
-  const open = `\\${cmd}{`;
+  const isMd = v.state.field(modeField).lang === 'md';
+  const open = isMd ? (cmd === 'textbf' ? '**' : '*') : `\\${cmd}{`;
+  const close = isMd ? open : '}';
   const tr = v.state.changeByRange((r) => {
     const before = v.state.sliceDoc(Math.max(0, r.from - open.length), r.from);
-    if (before === open && v.state.sliceDoc(r.to, r.to + 1) === '}') {
+    if (before === open && v.state.sliceDoc(r.to, r.to + close.length) === close) {
       return {
-        changes: [{ from: r.from - open.length, to: r.from }, { from: r.to, to: r.to + 1 }],
+        changes: [{ from: r.from - open.length, to: r.from }, { from: r.to, to: r.to + close.length }],
         range: EditorSelection.range(r.from - open.length, r.to - open.length),
       };
     }
     return {
-      changes: [{ from: r.from, insert: open }, { from: r.to, insert: '}' }],
+      changes: [{ from: r.from, insert: open }, { from: r.to, insert: close }],
       range: EditorSelection.range(r.from + open.length, r.to + open.length),
     };
   });
@@ -163,11 +165,45 @@ const wrapWith = (cmd) => (v) => {
 function smartEnter(v) {
   const { state } = v;
   const r = state.selection.main;
-  if (!r.empty || state.field(modeField).source) return false;
+  const mode = state.field(modeField);
+  if (!r.empty || mode.source) return false;
   const line = state.doc.lineAt(r.head);
   const before = line.text.slice(0, r.head - line.from);
   if (line.text.slice(r.head - line.from).trim() !== '') return false;
   const indent = /^\s*/.exec(line.text)[0];
+  if (mode.lang === 'md') {
+    const task = /^(\s*[-*+]\s+)\[[ xX]\]\s*(.*)$/.exec(before);
+    if (task) {
+      if (!task[2].trim()) {
+        v.dispatch({ changes: { from: line.from, to: r.head }, selection: { anchor: line.from }, userEvent: 'delete', scrollIntoView: true });
+        return true;
+      }
+      const ins = '\n' + task[1] + '[ ] ';
+      v.dispatch({ changes: { from: r.head, insert: ins }, selection: { anchor: r.head + ins.length }, userEvent: 'input', scrollIntoView: true });
+      return true;
+    }
+    const ul = /^(\s*[-*+]\s+)(.*)$/.exec(before);
+    if (ul) {
+      if (!ul[2].trim()) {
+        v.dispatch({ changes: { from: line.from, to: r.head }, selection: { anchor: line.from }, userEvent: 'delete', scrollIntoView: true });
+        return true;
+      }
+      const ins = '\n' + ul[1];
+      v.dispatch({ changes: { from: r.head, insert: ins }, selection: { anchor: r.head + ins.length }, userEvent: 'input', scrollIntoView: true });
+      return true;
+    }
+    const ol = /^(\s*)(\d+)([.)]\s+)(.*)$/.exec(before);
+    if (ol) {
+      if (!ol[4].trim()) {
+        v.dispatch({ changes: { from: line.from, to: r.head }, selection: { anchor: line.from }, userEvent: 'delete', scrollIntoView: true });
+        return true;
+      }
+      const ins = '\n' + ol[1] + (Number(ol[2]) + 1) + ol[3];
+      v.dispatch({ changes: { from: r.head, insert: ins }, selection: { anchor: r.head + ins.length }, userEvent: 'input', scrollIntoView: true });
+      return true;
+    }
+    return false;
+  }
   const m = /\\begin\{([^{}]+)\}(?:\[[^\]]*\])?(?:\{[^{}]*\})?\s*$/.exec(before);
   if (m && m[1] !== 'document') {
     const env = m[1];
@@ -204,8 +240,13 @@ function onMouseDown(e, v) {
     v.focus();
     return true;
   }
-  const el = e.target instanceof Element ? e.target.closest('[data-key],[data-cite],[data-input]') : null;
+  const el = e.target instanceof Element ? e.target.closest('[data-key],[data-cite],[data-input],[data-href]') : null;
   if (!el) return false;
+  if (el.dataset.href) {
+    post({ type: 'openExternal', url: el.dataset.href });
+    e.preventDefault();
+    return true;
+  }
   const { sc, num } = v.state.field(parseField);
   let pos = null;
   if (el.dataset.key) {
@@ -253,6 +294,7 @@ let cursorTimer = null;
 
 function create(msg) {
   const text = msg.text;
+  const lang = msg.lang || 'tex';
   let dark = isDark();
   const state = EditorState.create({
     doc: text,
@@ -263,12 +305,12 @@ function create(msg) {
         aux: msg.aux || {}, bib: msg.bib || {}, rootPreamble: msg.rootPreamble || '', inputs: msg.inputs || {},
         baseUri: msg.baseUri || '', externalPending: !!msg.externalPending, gen: 0, assetGen: 0,
       })),
-      modeField.init(() => ({ source: !!saved.source, preambleOpen: false, tikzPreview })),
+      modeField.init(() => ({ source: !!saved.source, preambleOpen: false, tikzPreview, lang })),
       parseField, decoField, mathTip, changes,
       EditorView.lineWrapping,
       EditorState.allowMultipleSelections.of(true),
       drawSelection(), dropCursor(), highlightSpecialChars(),
-      StreamLanguage.define(stex),
+      ...(lang === 'tex' ? [StreamLanguage.define(stex)] : []),
       syntaxHighlighting(highlight),
       EditorState.languageData.of(() => [{ closeBrackets: { brackets: ['(', '[', '{', '$'], before: ')]}:;>$,.' } }]),
       closeBrackets(),

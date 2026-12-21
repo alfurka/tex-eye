@@ -98,4 +98,18 @@ export default async function (t) {
   await clickOn('.tv-titleblock.tv-preview .tv-title');
   src = await shown();
   t.assert(src.includes('\\title{On Cournot') && !src.includes('\\maketitle'), 'a click on the title in that preview opens \\title{…}');
+
+  // autocomplete: typing \foot and pressing Enter inserts \footnote{} (never \\footnote{})
+  await t.goto('This is the model of', 0);
+  await page.keyboard.type('\\foot', { delay: 15 });
+  const acOpen = await t.waitFor(() => page.evaluate(() => !!document.querySelector('.cm-tooltip-autocomplete')), 2000);
+  t.assert(acOpen, 'autocomplete popup opens for \\foot');
+  await t.shot('autocomplete');
+  await page.keyboard.press('Enter');
+  await t.sleep(150);
+  const footCheck = await page.evaluate(() => {
+    const v = window.__tv.view, txt = v.state.doc.toString(), head = v.state.selection.main.head;
+    return { ok: txt.includes('\\footnote{}This is the model of') && !txt.includes('\\\\footnote{}'), inside: txt.slice(head - 1, head + 1) === '{}' };
+  });
+  t.assert(footCheck.ok && footCheck.inside, `\\foot + Enter inserts \\footnote{} with cursor inside {} (${JSON.stringify(footCheck)})`);
 }

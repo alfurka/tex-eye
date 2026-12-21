@@ -1,7 +1,7 @@
 // Completion inside the visual editor: labels after \ref{, keys after \cite{, environment
 // names after \begin{, and the common commands after a backslash.
 import { snippetCompletion } from '@codemirror/autocomplete';
-import { parseField, externalField } from './decorate.js';
+import { parseField, externalField, modeField } from './decorate.js';
 
 const ENVS = [
   'equation', 'equation*', 'align', 'align*', 'gather', 'gather*', 'multline', 'cases', 'matrix',
@@ -68,7 +68,10 @@ const commandOptions = COMMANDS.map(([name, tail, detail]) => {
   const label = '\\' + name;
   if (!tail.includes('#')) return { label, apply: label + tail, detail, type: 'keyword' };
   let n = 0;
-  return snippetCompletion(label.replace(/\\/g, '\\\\') + tail.replace(/\\/g, '\\\\').replace(/#/g, () => '${' + (++n) + '}'), { label, detail, type: 'keyword' });
+  const tpl = label + tail
+    .replace(/\\#/g, () => '\\${' + (++n) + ':name}')
+    .replace(/#/g, () => '${' + (++n) + '}');
+  return snippetCompletion(tpl, { label, detail, type: 'keyword' });
 });
 const builtinCommands = new Set(commandOptions.map((o) => o.label));
 
@@ -126,6 +129,15 @@ const validWithExt = (re, gen) => (text, _from, _to, state) => state.field(exter
 
 export function texComplete(context) {
   const st = context.state;
+  const mode = st.field(modeField, false);
+  if (mode && mode.lang === 'md') {
+    const m = context.matchBefore(/\\[a-zA-Z]*$/);
+    if (!m || isEscaped(context, m.from) || (!context.explicit && m.text.length < 3)) return null;
+    const { sc } = st.field(parseField);
+    const inMath = sc.tokens.some((t) => t.type === 'math' && t.from < m.from && m.to <= t.to);
+    if (!inMath) return null;
+    return { from: m.from, options: commandOptions, validFor: /^\\[a-zA-Z]*$/ };
+  }
   const ext = st.field(externalField);
   let m = context.matchBefore(/\\(?:eq|c|C|auto|page|name|v|sub)?ref\*?\{[^{}]*$/);
   if (m && !isEscaped(context, m.from)) {

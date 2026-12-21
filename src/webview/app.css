@@ -300,3 +300,29 @@ del.tv-del-sep { margin-right: 0.28em; }             /* words replaced: the spac
 .tv-chg-btn:hover { background: color-mix(in srgb, var(--tv-fg) 12%, transparent); }
 .tv-chg-revert { color: var(--tv-removed); border-color: color-mix(in srgb, var(--tv-removed) 40%, var(--tv-rule)); }
 .tv-chg-revert:hover { background: color-mix(in srgb, var(--tv-removed) 14%, transparent); }
+
+/* ---------- markdown (markdown.js) */
+.tv-md-code {
+  font-family: var(--tv-mono); font-size: 0.86em;
+  background: var(--tv-tint); border-radius: 3px; padding: 0.06em 0.22em;
+}
+.cm-line.tv-md-code-line {
+  font-family: var(--tv-mono); font-size: 0.84em;
+  background: var(--tv-tint); line-height: 1.5; text-align: left;
+}
+.tv-md-code-lang {
+  font-family: var(--tv-mono); font-size: 0.72em; line-height: 1.4; color: var(--tv-dim);
+  background: var(--tv-tint); padding: 3px 8px 0; text-align: right; user-select: none;
+}
+.cm-line.tv-md-quote {
+  --tv-bar: 1; box-shadow: inset 3px 0 0 var(--tv-rule); color: var(--tv-dim);
+}
+.tv-md-hr-wrap { padding: 0.25em 0; }
+.tv-md-hr { border: none; border-top: 1px solid var(--tv-rule); margin: 0.7em 0; }
+.tv-md-check {
+  cursor: pointer; vertical-align: middle; margin: 0 0.45em 0 0;
+  accent-color: var(--tv-accent);
+}
+.tv-md-table th { font-weight: 700; padding: 0.3em 0.8em; white-space: nowrap; }
+.tv-link[data-href] { cursor: pointer; }
+

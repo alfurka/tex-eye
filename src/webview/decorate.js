@@ -6,6 +6,7 @@ import { scan, number, softBreaks, LIST_ENVS, HIDE, HIDE_RAW, FLOATS, SUBFLOATS 
 import { renderMath, texToHtml, tabularHtml, titleHtml, inputHtml, referencesHtml, macroHtml, wrapParts, setMacros, esc, withGlue, isMathError, colorAttrs, renderGen } from './render.js';
 import { TikzWidget, tikzRefresh } from './tikz.js';
 import { FigureWidget } from './figures.js';
+import { scanMarkdown, mdTableHtml, mdInlineToHtml } from './markdown.js';
 
 // ------------------------------------------------------------------ state
 
@@ -36,7 +37,7 @@ export const externalField = StateField.define({
 });
 
 export const modeField = StateField.define({
-  create: () => ({ source: false, preambleOpen: false }),
+  create: () => ({ source: false, preambleOpen: false, lang: 'tex' }),
   update(v, tr) {
     for (const e of tr.effects) if (e.is(setMode)) v = Object.assign({}, v, e.value);
     return v;
@@ -94,6 +95,15 @@ function makeLabelSig(num) {
 }
 
 function parse(state, prev, prevExt) {
+  const mode = state.field(modeField, false);
+  if (mode && mode.lang === 'md') {
+    const text = state.doc.toString();
+    const sc = scanMarkdown(text);
+    const num = { labels: new Map(), bibitems: new Map(), cited: new Set() };
+    const pre = { thmRanges: [], listRanges: [], floatRanges: [], subfloatGroups: [], thmOpenPos: new Set(), thmClosePos: new Set(), hasMaketitle: false, macroMetaSig: '' };
+    const ctx = { lang: 'md', meta: sc.meta, mdInlineToHtml };
+    return { sc, num, ctx, flow: [], pre, labelSig: '' };
+  }
   const ext = state.field(externalField);
   if (prev && prevExt && ext.rootPreamble === prevExt.rootPreamble && sameRecord(ext.inputs, prevExt.inputs)) {
     return { sc: prev.sc, num: prev.num, ctx: makeCtx(prev.sc, prev.num, ext), flow: prev.flow, pre: prev.pre, labelSig: prev.labelSig };
@@ -225,14 +235,14 @@ class HtmlWidget extends WidgetType {
 }
 
 class PreambleWidget extends WidgetType {
-  constructor(lines, open) { super(); this.lines = lines; this.open = open; }
-  eq(o) { return o.lines === this.lines && o.open === this.open; }
+  constructor(lines, open, label = 'Preamble') { super(); this.lines = lines; this.open = open; this.label = label; }
+  eq(o) { return o.lines === this.lines && o.open === this.open && o.label === this.label; }
   toDOM(view) {
     const el = document.createElement('div');
     el.className = 'tv-preamble-row';
     const b = document.createElement('span');
     b.className = 'tv-preamble';
-    b.textContent = this.open ? '▾ Preamble — click to collapse' : `▸ Preamble · ${this.lines} lines`;
+    b.textContent = this.open ? `▾ ${this.label} — click to collapse` : `▸ ${this.label} · ${this.lines} lines`;
     b.addEventListener('mousedown', (e) => {
       e.preventDefault();
       togglePreamble(view, !this.open);
@@ -241,6 +251,31 @@ class PreambleWidget extends WidgetType {
     return el;
   }
   get estimatedHeight() { return 30; }
+  ignoreEvent() { return true; }
+}
+
+class CheckboxWidget extends WidgetType {
+  constructor(checked, checkFrom, checkTo) {
+    super();
+    this.checked = checked; this.checkFrom = checkFrom; this.checkTo = checkTo;
+  }
+  eq(o) { return o instanceof CheckboxWidget && o.checked === this.checked && o.checkFrom === this.checkFrom && o.checkTo === this.checkTo; }
+  toDOM(view) {
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'tv-md-check';
+    cb.checked = this.checked;
+    cb.setAttribute('aria-label', this.checked ? 'Checked task item' : 'Unchecked task item');
+    cb.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({
+        changes: { from: this.checkFrom, to: this.checkTo, insert: this.checked ? ' ' : 'x' },
+        userEvent: 'input',
+      });
+    });
+    return cb;
+  }
   ignoreEvent() { return true; }
 }
 
@@ -560,9 +595,9 @@ const LAYOUT_MACRO = /^\\(the[A-Za-z]+|arraystretch|baselinestretch|tabcolsep|he
 const FONT_SIZE = { tiny: 0.5, scriptsize: 0.7, footnotesize: 0.8, small: 0.9, normalsize: 1, large: 1.2, Large: 1.44 };
 const LONG_CAPTION = 110; // characters; longer captions are set flush left like TeX's multi-line ones
 const STYLE_CLASS = {
-  em: 'tv-em', b: 'tv-b', sc: 'tv-sc', tt: 'tv-tt', u: 'tv-u', rm: 'tv-rm', sf: 'tv-sf',
+  em: 'tv-em', b: 'tv-b', bi: 'tv-b tv-em', sc: 'tv-sc', tt: 'tv-tt', u: 'tv-u', rm: 'tv-rm', sf: 'tv-sf',
   fn: 'tv-fn', caption: 'tv-caption-text', href: 'tv-link', sup: 'tv-sup', sub: 'tv-sub',
-  strike: 'tv-strike',
+  strike: 'tv-strike', 'md-code': 'tv-md-code',
 };
 export const HIDE_INLINE = Decoration.replace({});
 const HIDE_BLOCK = Decoration.replace({ block: true });
@@ -719,22 +754,23 @@ function build(state, prevGood = null) {
     return html;
   };
 
-  // ---- preamble
+  // ---- preamble / frontmatter
   const preState = preambleState(state, sc, mode, focused);
+  const preLabel = mode.lang === 'md' ? 'Frontmatter' : 'Preamble';
   if (sc.bodyFrom > 0) {
     const { inside, part, pl } = preState;
     const open = mode.preambleOpen || inside;
     if (part) {
       const a = doc.lineAt(part.from), b = doc.lineAt(part.to);
-      const chip = new PreambleWidget(pl.number, false);
+      const chip = new PreambleWidget(pl.number, false, preLabel);
       if (a.from > 0) widget(0, a.from - 1, chip, true);
       else rep(0, 0, Decoration.widget({ widget: chip, block: true, side: -1 }));
       eachLine(a.from, b.to, (l) => addLine(l.from, 'tv-pre'));
       if (b.to < pl.to) rep(b.to + 1, pl.to, HIDE_BLOCK);
     } else if (!open) {
-      widget(0, pl.to, new PreambleWidget(pl.number, false), true);
+      widget(0, pl.to, new PreambleWidget(pl.number, false, preLabel), true);
     } else {
-      rep(0, 0, Decoration.widget({ widget: new PreambleWidget(pl.number, true), block: true, side: -1 }));
+      rep(0, 0, Decoration.widget({ widget: new PreambleWidget(pl.number, true, preLabel), block: true, side: -1 }));
       eachLine(0, pl.to, (l) => addLine(l.from, 'tv-pre'));
     }
   }
@@ -1138,6 +1174,109 @@ function build(state, prevGood = null) {
         eachLine(t.from, doc.length, (l) => addLine(l.from, 'tv-pre'));
         break;
       }
+
+      case 'md-heading': {
+        const rev = touch(t.from, t.to);
+        if (t.level <= 4) eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-h tv-h' + (t.level - 1)));
+        else { eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-h')); mark(t.inner.from, t.inner.to, 'tv-run-head'); }
+        if (rev) {
+          mark(t.open.from, t.open.to, 'tv-cs');
+          if (t.close && t.close.to > t.close.from) mark(t.close.from, t.close.to, 'tv-cs');
+        } else {
+          hide(t.open.from, t.open.to);
+          if (t.close && t.close.to > t.close.from) hide(t.close.from, t.close.to);
+        }
+        break;
+      }
+
+      case 'md-hr': {
+        if (touch(t.from, t.to)) addLine(t.from, 'tv-src-line');
+        else widget(t.from, t.to, new HtmlWidget('<hr class="tv-md-hr">', 'tv-md-hr-wrap', 'div', 22), true);
+        break;
+      }
+
+      case 'md-quote': {
+        addLine(t.lineFrom, 'tv-md-quote');
+        if (t.depth > 1) lineInfo(t.lineFrom).indent += t.depth - 1;
+        if (touch(t.lineFrom, t.lineTo)) mark(t.from, t.to, 'tv-cs');
+        else hide(t.from, t.to);
+        break;
+      }
+
+      case 'md-item': {
+        lineInfo(t.from).indent += t.indent;
+        addLine(t.from, 'tv-li-first');
+        if (touch(t.from, t.to)) { mark(t.from, t.to, 'tv-cs'); break; }
+        if (t.kind === 'task') widget(t.from, t.to, new CheckboxWidget(t.checked, t.checkFrom, t.checkTo));
+        else if (t.kind === 'ol') widget(t.from, t.to, new HtmlWidget(esc(t.marker), 'tv-bullet'));
+        else widget(t.from, t.to, new HtmlWidget(['•', '–', '∗', '·'][(t.indent - 1) % 4], 'tv-bullet'));
+        break;
+      }
+
+      case 'md-codeblock': {
+        skip = t.to;
+        const rev = touch(t.from, t.to);
+        eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-md-code-line'));
+        if (!rev) {
+          if (t.lang) widget(t.openFrom, t.openTo, new HtmlWidget(esc(t.lang), 'tv-md-code-lang', 'div', 20), true);
+          else rep(t.openFrom, t.openTo, HIDE_BLOCK);
+          if (t.closeTo > t.closeFrom) rep(t.closeFrom, t.closeTo, HIDE_BLOCK);
+        }
+        break;
+      }
+
+      case 'md-table': {
+        skip = t.to;
+        const html = mdTableHtml(t);
+        const est = 36 + (t.rows.length + 1) * 28;
+        if (!touch(t.from, t.to)) {
+          widget(t.from, t.to, new HtmlWidget(html, 'tv-tablewrap', 'div', est), true);
+        } else {
+          eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line'));
+          rep(t.to, t.to, Decoration.widget({ widget: new HtmlWidget(html, 'tv-tablewrap tv-preview', 'div', est), block: true, side: 1 }));
+        }
+        break;
+      }
+
+      case 'md-link': {
+        const isHttp = /^https?:\/\//i.test(t.url);
+        const attrs = isHttp
+          ? { 'data-href': t.url, title: `${t.url} — ⌘/Ctrl-click to open` }
+          : { 'data-input': t.url, title: `${t.url} — ⌘/Ctrl-click to open` };
+        if (t.inner.to > t.inner.from) marks.push(Decoration.mark({ class: 'tv-link', attributes: attrs }).range(t.inner.from, t.inner.to));
+        if (touch(t.from, t.to)) {
+          mark(t.open.from, t.open.to, 'tv-cs');
+          mark(t.close.from, t.close.to, 'tv-cs');
+        } else {
+          hide(t.open.from, t.open.to);
+          hide(t.close.from, t.close.to);
+        }
+        break;
+      }
+
+      case 'md-autolink': {
+        if (touch(t.from, t.to)) mark(t.from, t.to, 'tv-src');
+        else widget(t.from, t.to, new HtmlWidget(esc(t.url), 'tv-link tv-tt', 'span', -1, { 'data-href': t.url, title: `${t.url} — ⌘/Ctrl-click to open` }));
+        break;
+      }
+
+      case 'md-image': {
+        const o = own(t.from, t.to);
+        if (touch(o ? o.from : t.from, o ? o.to : t.to)) { mark(t.from, t.to, 'tv-src'); break; }
+        if (/^https?:\/\//i.test(t.url)) {
+          widget(t.from, t.to, new HtmlWidget('🖼 ' + esc(t.alt || t.url), 'tv-input', 'span', -1, { 'data-href': t.url, title: `${t.url} — ⌘/Ctrl-click to open` }));
+        } else {
+          const w = new FigureWidget(t.url, '', ext.baseUri, [], ext.assetGen, !!o);
+          if (o) widget(o.from, o.to, w, true);
+          else widget(t.from, t.to, w);
+        }
+        break;
+      }
+
+      case 'md-escape': {
+        if (!touch(t.from, t.to)) hide(t.from, t.from + 1);
+        break;
+      }
       default:
     }
   }
@@ -1196,8 +1335,8 @@ function build(state, prevGood = null) {
     }
   }
 
-  // ---- source indentation means nothing in the rendered view: hide it
-  {
+  // ---- source indentation means nothing in the rendered view: hide it (LaTeX only; Markdown code/lists use indentation)
+  if (mode.lang !== 'md') {
     const endPos = sc.tail >= 0 ? sc.tail : doc.length;
     for (let n = doc.lineAt(Math.min(doc.length, sc.bodyFrom)).number; n <= doc.lines; n++) {
       const l = doc.line(n);
