@@ -31,3 +31,5 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" tex-eye.vsix --title "TeX Eye ${GITHUB_REF_NAME#v}" --notes-file release-notes.md --generate-notes
       - name: Publish to VS Code Marketplace
         run: npx --yes @vscode/vsce@4 publish --oidc --packagePath tex-eye.vsix
+      - name: Publish to Open VSX
+        run: npx --yes ovsx publish tex-eye.vsix --trusted-publishing
