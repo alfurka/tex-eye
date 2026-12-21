@@ -4,7 +4,7 @@
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/AliFurkanKalay.tex-eye?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
 [![Installs](https://img.shields.io/visual-studio-marketplace/i/AliFurkanKalay.tex-eye)](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye)
 
-A visual LaTeX editor for VS Code. You edit the real `.tex` file directly, while everything outside the cursor renders in place: math, headings, theorems, tables, figures, TikZ diagrams, citations, and git changes.
+A visual LaTeX and Markdown editor for VS Code. You edit the real `.tex` or `.md` file directly, while everything outside the cursor renders in place: math, headings, theorems, tables, figures, TikZ diagrams, citations, and git changes.
 
 ![A LaTeX paper open in TeX Eye](docs/rendered.png)
 
@@ -13,8 +13,9 @@ A visual LaTeX editor for VS Code. You edit the real `.tex` file directly, while
 - **Math and macros.** Renders inline and display equations with [KaTeX](https://katex.org/docs/supported.html), picking up `\newcommand`, `\def`, `\DeclareMathOperator`, and `\DeclarePairedDelimiter` from your preamble, `\input` files, and local `.sty` packages. Click a formula to edit its source with a live preview.
 - **Numbering, refs, and citations.** Numbers sections, equations, theorems, floats, and `\input` files automatically. Resolves `\ref`, `\eqref`, `\cref`, `\autoref`, and author-year citations from `.bib` files or `\bibitem` entries, falling back to `.aux` when needed.
 - **Tables, figures, and TikZ.** Edit `tabular` cells in place (including `\input` tables and row macros). Shows PDF, PNG, and JPEG figures and subfigures. Draws `tikzpicture` and `pgfplots` diagrams offline with the bundled TeX engine, and falls back to the editable source with a small notice if a picture cannot be rendered.
+- **Markdown.** Renders `.md` and `.markdown` files with collapsible YAML frontmatter, headings, formatting, inline and fenced code, KaTeX math, GFM tables, clickable task checkboxes, local images/PDFs, links, and the same live git diff and **Revert** tools.
 - **Git changes and Revert.** Compares your working text against `HEAD` (or any ref in `texEye.changesBase`) word by word as you type, with dual line numbers in the margin and a hover/click **Revert** button for individual changes.
-- **Plain `.tex` underneath.** Built on CodeMirror 6 over VS Code's own text document, so undo, external edits, formatting, and build-on-save via LaTeX Workshop work as usual.
+- **Plain `.tex` and `.md` underneath.** Built on CodeMirror 6 over VS Code's own text document, so undo, external edits, formatting, and build-on-save via LaTeX Workshop work as usual.
 
 ### Live equation editing
 
@@ -64,7 +65,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Use
 
-Open a `.tex` file and press `Cmd+Shift+V` (`Ctrl+Shift+V` on Windows and Linux). Try [`examples/demo.tex`](examples/demo.tex), [`examples/paper.tex`](examples/paper.tex), or [`examples/showcase.tex`](examples/showcase.tex) to see how everything looks.
+Open a `.tex` file and press `Cmd+Shift+V` (`Ctrl+Shift+V` on Windows and Linux). For `.md` or `.markdown` files, click the open-to-side icon in the editor title bar, right-click → **Open With… → TeX Eye**, or run **TeX Eye: Open Visual Editor** (VS Code's built-in Markdown preview shortcut is left untouched). Try [`examples/demo.tex`](examples/demo.tex), [`examples/paper.tex`](examples/paper.tex), or [`examples/showcase.tex`](examples/showcase.tex) to see how everything looks.
 
 | Key / action | Effect |
 |---|---|
@@ -72,16 +73,19 @@ Open a `.tex` file and press `Cmd+Shift+V` (`Ctrl+Shift+V` on Windows and Linux)
 | `Cmd+K V` | Open the visual editor beside the source, scroll-synced both ways |
 | `</>` button | Toggle raw source inside the visual editor |
 | Click rendered text or a table cell | Edit source or cell (`Tab`, `Enter`, `Alt+Enter`, `Cmd+Enter`, `Esc`; `</>` or `Cmd+click` for raw table source) |
-| `Cmd+click` a ref or citation | Jump to its `\label` or bibliography entry |
-| `Cmd+B` / `Cmd+I` / `Cmd+/` | Wrap in `\textbf{}` / `\emph{}` / toggle `%` comments |
-| `Cmd+S` / `Cmd+Alt+B` | Save and compile / compile now with your LaTeX Workshop recipe |
+| `Cmd+click` a ref, citation, or link | Jump to its `\label` or bibliography entry, or open a Markdown link |
+| `Cmd+B` / `Cmd+I` / `Cmd+/` | Wrap in `\textbf{}` / `\emph{}` (`.tex`) or `**` / `*` (`.md`); toggle `%` comments |
+| `Cmd+S` / `Cmd+Alt+B` | Save and compile / compile now with your LaTeX Workshop recipe (`.tex`) |
 | Diff button / `Alt+F5` / `Shift+Alt+F5` | Toggle git changes and jump between them; hover or click a change to **Revert** |
 | `Cmd+F` | Search |
 
-To use TeX Eye by default for `.tex` files:
+To use TeX Eye by default for `.tex` (and optionally `.md`) files:
 
 ```json
-"workbench.editorAssociations": { "*.tex": "texEye.editor" }
+"workbench.editorAssociations": {
+  "*.tex": "texEye.editor",
+  "*.md": "texEye.editor"
+}
 ```
 
 ## Settings
@@ -111,7 +115,7 @@ npm run install-local   # build, package, and install into VS Code
 - `npm run build` bundles the webview into `media/`.
 - `npm test` runs the unit tests, headless Chrome renders of the example papers, and edit/diff fuzz tests (needs Chrome/Chromium/Edge and `git`).
 - `npm run test:e2e` runs the macOS VS Code sync tests.
-- `node test/shot.mjs paper.tex out/` renders a `.tex` file to screenshots.
+- `node test/shot.mjs paper.tex out/` renders a `.tex` or `.md` file to screenshots.
 - Pushing a version tag (`npm version patch && git push --follow-tags`) builds `tex-eye.vsix`, creates a GitHub Release, and publishes to the VS Code Marketplace via GitHub Actions.
 
 ## Credits & License
