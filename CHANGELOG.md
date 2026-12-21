@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0
+
+- **Markdown visual editor & preview**: added optional custom editor support for `*.md` and
+  `*.markdown` files (VS Code's default Markdown editor and `Ctrl+Shift+V` shortcut stay untouched).
+  Supports collapsible YAML frontmatter, ATX headings, italic/bold/bold-italic/strikethrough
+  (underscore word-boundary safe), inline and fenced code blocks, currency-safe KaTeX math
+  (`$...$`, `\(...\)`, `$$...$$`, `\[...\]`), links and autolinks, local images/PDFs, lists and
+  clickable task checkboxes, blockquotes, horizontal rules, booktabs-style GFM pipe tables (raw
+  HTML escaped), `Cmd/Ctrl+B` and `Cmd/Ctrl+I` shortcuts, list continuation on `Enter`, math-only
+  LaTeX command autocomplete, and live git diffs with dual line numbers and per-change **Revert**.
+- **Autocomplete fix**: fixed command snippet templates emitting doubled backslashes
+  (`\foot` → `\\footnote{}` and every other placeholder command); `\newcommand` and
+  `\renewcommand` now insert `\newcommand{\name}{}` and `\renewcommand{\name}{}` with `name`
+  selected for typing over.
+- **Keybinding guards**: added `!terminalFocus && !inputFocus` to `texEye.editAsText`
+  (`Ctrl+Shift+V`) so it never hijacks terminal paste, and `!isInDiffEditor` to `texEye.open` /
+  `texEye.openToSide`. Restricted `texEye.build` in the command palette to `.tex` files.
+
 ## 0.8.1
 
 Follow-up bug and speed fixes on top of 0.8.0 (only items still present after 0.8.0's audit).
