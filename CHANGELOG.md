@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.1
+
+Follow-up bug and speed fixes on top of 0.8.0 (only items still present after 0.8.0's audit).
+
+- **UTF-8 BOM in git diffs**: stripped a leading byte order mark (`U+FEFF`) when reading the
+  committed file (`lib/git.js`) and in `setDiffBase` (`changes.js`), so line 1 is no longer
+  falsely marked changed and **Revert** cannot write `U+FEFF` into the file.
+- **Line-level diff & time budget**: lowered the line-level diff threshold (`textdiff.js`) so
+  deleting a line and adding one nearby keeps the unchanged line in between (and its old line
+  number), and added a shared overall deadline (`budget = 1000` ms) across diff steps.
+- **Windows `.cmd`/`.bat` recipe tools**: wrapped `.cmd`/`.bat` commands through `cmd.exe` with
+  quoted arguments (`spawnSpec`/`winQuote` in `lib/build.js`) so batch-wrapped TeX tools start on
+  Windows.
+- **Host sync, builds & Windows paths**: guarded overlapping `refreshExternal` calls with
+  `refreshSeq` so older results cannot overwrite newer ones; deferred `buildOnSave` inside
+  `latex-workshop.latex.autoBuild.interval` instead of dropping the last save (cleared when a
+  manual build starts); marked read-only/closed/out-of-bounds edit rejections `fatal` with a
+  one-time warning so the webview drops unrecoverable pending edits instead of retrying; filtered
+  `onDocSaved` to refresh only related panels; and normalized path comparisons with `pathKey` for
+  Windows drive-letter casing.
+- **Speed & display-math preview**: tracked open `\color` scopes linearly in `latex.js` (4× faster
+  on documents with 200 top-level `\color` switches, 53.5 → 13.6 ms), cached the last parsed
+  preamble across keystrokes without leaking body `\definecolor`/`\title`, and moved display-math
+  last-good previews per state with `MapMode.TrackAfter` remapping so deleting an equation never
+  bleeds its preview onto another equation shifted into its old offset.
+
 ## 0.8.0
 
 - **Diff engine & Changes UI**: fixed windowed diffing on >80 KB documents (`snapLineEnd` no longer
