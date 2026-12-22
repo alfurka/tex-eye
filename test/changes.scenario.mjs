@@ -213,6 +213,55 @@ export default async function ({ page, goto, assert, sleep, shot, state }) {
   await change('The end.', 'The very end.');
   c = await ch();
   assert(c.count === 1 && c.ins.join('').trim() === 'very', 'and the next edit is the first change again: ' + JSON.stringify(c.ins));
+  // deleting a whole \item before another \item renders as its own block above the kept item, with its own red bar
+  await change('The very end.',
+    '\\begin{itemize}\n' +
+    '\\item \\textbf{Degree drift (Proposition 1):} Topology moments cancel classical measurement error under any social norm.\n' +
+    '\\item \\textbf{Overidentification test:} Sample recentering shrinks the asymptotic score variance of modified 2SLS, so a network-clustered Hansen $J$ test ($J_4$) stays valid without first-step adjustment.\n' +
+    '\\item \\textbf{Degree-fixed-effects remedy (Proposition 2):} Extending covariance-only GMM to stochastic networks removes first-order degree drift.\n' +
+    '\\end{itemize}\n\nThe end.');
+  await send(await page.evaluate(() => window.__tv.view.state.doc.toString()));
+  await change('\\item \\textbf{Overidentification test:} Sample recentering shrinks the asymptotic score variance of modified 2SLS, so a network-clustered Hansen $J$ test ($J_4$) stays valid without first-step adjustment.\n', '');
+  await away();
+  c = await ch();
+  const itemGeom = await page.evaluate(() => {
+    const del = document.querySelector('del.tv-del.tv-del-block');
+    const kept = [...document.querySelectorAll('.cm-line.tv-li-first')].find((el) => el.textContent.includes('Degree-fixed-effects remedy'));
+    if (!del || !kept) return { ok: false, del: !!del, kept: !!kept };
+    del.scrollIntoView({ block: 'center' });
+    const dr = del.getBoundingClientRect();
+    const kr = kept.getBoundingClientRect();
+    const bullet = kept.querySelector('.tv-bullet');
+    const strong = kept.querySelector('.tv-b');
+    const br = bullet && bullet.getBoundingClientRect();
+    const sr = strong && strong.getBoundingClientRect();
+    const delBullet = del.querySelector('.tv-bullet');
+    const dbr = delBullet && delBullet.getBoundingClientRect();
+    const bar = [...document.querySelectorAll('.tv-chgbar-del')].find((b) => {
+      const r = b.getBoundingClientRect();
+      return r.top >= dr.top - 4 && r.bottom <= dr.bottom + 4;
+    });
+    const barR = bar && bar.getBoundingClientRect();
+    return {
+      ok: true,
+      separate: !kept.contains(del) && dr.bottom <= kr.top + 2,
+      bulletSameRow: !!(br && sr && Math.abs(br.top - sr.top) < 8 && br.right <= sr.left + 2),
+      bulletsAligned: !!(br && dbr && Math.abs(br.left - dbr.left) < 2),
+      barOnlyOnDel: !!(barR && barR.bottom <= kr.top + 4),
+      barCenter: barR ? { x: barR.left + barR.width / 2, y: barR.top + barR.height / 2 } : null,
+    };
+  });
+  await shot('changes-deleted-item');
+  assert(itemGeom.ok && itemGeom.separate && itemGeom.bulletSameRow && itemGeom.bulletsAligned && itemGeom.barOnlyOnDel,
+    'deleted \\item sits cleanly above kept \\item with aligned bullets and red bar only on deleted block: ' + JSON.stringify(itemGeom));
+  await page.mouse.click(itemGeom.barCenter.x, itemGeom.barCenter.y);
+  await sleep(150);
+  const itemRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.click(itemRevPt.x, itemRevPt.y);
+  await sleep(150);
+  assert(await page.evaluate(() => window.__tv.view.state.doc.toString().includes('Overidentification test')),
+    'clicking Revert from the deleted-item margin bar restores the deleted \\item');
+
   await send(null);
   c = await ch();
   dl = await dualLines();

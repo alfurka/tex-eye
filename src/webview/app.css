@@ -265,6 +265,11 @@ del.tv-del { color: var(--tv-removed); text-decoration: line-through; background
 del.tv-del[data-chg], ins.tv-ins-break[data-chg] { cursor: pointer; }
 del.tv-del * { color: inherit !important; }
 del.tv-del-sep { margin-right: 0.28em; }             /* words replaced: the space that follows them stands after the new ones */
+del.tv-del-block { display: block; text-decoration: none; background: none; border-radius: 0; }
+.tv-del-line { padding: 0 2px 0 calc(6px + var(--tv-indent, 0) * 1.9em); white-space: pre-wrap; }
+.tv-del-line.tv-li-first { text-indent: -1.9em; }
+.tv-del-line.tv-del-para { margin-top: 0.45em; }
+.tv-del-text { text-decoration: line-through; background: color-mix(in srgb, var(--tv-removed) 9%, transparent); border-radius: 2px; }
 /* something drawn (a formula, a citation) with a change inside it */
 .tv-mod { background: color-mix(in srgb, var(--tv-changed) 15%, transparent); box-shadow: 0 2px 0 var(--tv-changed); border-radius: 2px; }
 .tv-chgbars { pointer-events: none; }

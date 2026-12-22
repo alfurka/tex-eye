@@ -8,7 +8,7 @@
 // change, jumping to it, or clicking a margin bar offers a one-click Revert for that change alone.
 import { StateField, StateEffect, Text } from '@codemirror/state';
 import { Decoration, WidgetType, EditorView, ViewPlugin, layer, BlockType, showTooltip } from '@codemirror/view';
-import { decoField, parseField, focusField, externalField, HIDE_INLINE } from './decorate.js';
+import { decoField, parseField, focusField, externalField, modeField, HIDE_INLINE } from './decorate.js';
 import { texToHtml, esc } from './render.js';
 import { textDiff } from './textdiff.js';
 
@@ -322,12 +322,57 @@ function cachedRemovedHtml(text, ctx) {
   return html;
 }
 
+/** Format a whole-line deleted chunk as block lines (preserving paragraphs and list bullets). */
+function removedBlockHtml(text, ctx, indent, isSource) {
+  const wrap = (html, cls = 'tv-del-line', style = '') => `<div class="${cls}"${style}><span class="tv-del-text">${html}</span></div>`;
+  if (isSource || text.length > 4000 || /\\(begin|end)\b/.test(text)) {
+    return wrap(cachedRemovedHtml(text, ctx));
+  }
+  const md = !!(ctx && ctx.lang === 'md');
+  const paras = text.trim().split(/\r?\n[ \t]*\r?\n/);
+  const rows = [];
+  for (let pi = 0; pi < paras.length; pi++) {
+    const items = paras[pi].split(md ? /(?=\r?\n[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/ : /(?=\r?\n[ \t]*\\item(?:\b|\[))/);
+    for (let ii = 0; ii < items.length; ii++) {
+      const raw = items[ii].replace(/^\r?\n/, '');
+      const piece = raw.trim();
+      if (!piece) continue;
+      const paraCls = pi > 0 && ii === 0 ? ' tv-del-para' : '';
+      if (md) {
+        const m = raw.match(/^([ \t]*)(?:([-+*])|(\d+[.)]))[ \t]+/);
+        if (m) {
+          const rowIndent = Math.floor(m[1].replace(/\t/g, '  ').length / 2) + 1;
+          const bullet = m[3] ? esc(m[3]) : ['•', '–', '∗', '·'][(rowIndent - 1) % 4];
+          const rest = raw.slice(m[0].length).trim();
+          const body = rest ? cachedRemovedHtml(rest, ctx) : '';
+          rows.push(`<div class="tv-del-line tv-li-first${paraCls}" style="--tv-indent:${rowIndent}"><span class="tv-bullet">${bullet}</span><span class="tv-del-text">${body}</span></div>`);
+          continue;
+        }
+      } else {
+        const m = piece.match(/^\\item(?:\[([^\]]*)\])?[ \t]*/);
+        if (m) {
+          const custom = m[1] !== undefined;
+          const bullet = custom ? texToHtml(m[1], ctx) : '•';
+          const rest = piece.slice(m[0].length);
+          const body = rest ? cachedRemovedHtml(rest, ctx) : '';
+          const rowIndent = Math.max(1, indent);
+          rows.push(`<div class="tv-del-line tv-li-first${paraCls}" style="--tv-indent:${rowIndent}"><span class="tv-bullet${custom ? ' tv-bullet-custom' : ''}">${bullet}</span><span class="tv-del-text">${body}</span></div>`);
+          continue;
+        }
+      }
+      const style = indent ? ` style="--tv-indent:${indent}"` : '';
+      rows.push(wrap(cachedRemovedHtml(piece, ctx), 'tv-del-line' + paraCls, style));
+    }
+  }
+  return rows.length ? rows.join('') : wrap(cachedRemovedHtml(text, ctx));
+}
+
 class Removed extends WidgetType {
-  constructor(html, sep = false, chg = -1) { super(); this.html = html; this.sep = sep; this.chg = chg; }
-  eq(o) { return o.html === this.html && o.sep === this.sep && o.chg === this.chg; }
+  constructor(html, sep = false, chg = -1, block = false) { super(); this.html = html; this.sep = sep; this.chg = chg; this.block = block; }
+  eq(o) { return o.html === this.html && o.sep === this.sep && o.chg === this.chg && o.block === this.block; }
   toDOM() {
     const el = document.createElement('del');
-    el.className = this.sep ? 'tv-del tv-del-sep' : 'tv-del';
+    el.className = this.block ? 'tv-del tv-del-block' : (this.sep ? 'tv-del tv-del-sep' : 'tv-del');
     if (this.chg >= 0) el.dataset.chg = String(this.chg);
     el.innerHTML = this.html;
     return el;
@@ -380,14 +425,22 @@ function ownerSpan(tokens, from, to) {
 /** Build both the inline decorations and the revertible change groups for `state`. */
 function buildDecoAndGroups(state) {
   const list = changeList(state);
-  if (!list.length) return { deco: Decoration.none, groups: [] };
+  if (!list.length) return { deco: Decoration.none, groups: [], blockDelOnly: new Set() };
+  const doc = state.doc;
   const page = state.field(decoField, false) || Decoration.none;
   const parsed = state.field(parseField, false);
+  const isSource = !!(state.field(modeField, false)?.source);
   const ctx = parsed ? parsed.ctx : {};
   const tokens = parsed ? parsed.sc.tokens : null;
   const out = [];
   const groups = [];                         // index -> { from, to, anchor, changes, summary }
   const marked = new Map();                  // "from,to" -> { f, t, say: [], changes: [], gi }
+  const blockDelLines = new Set();
+  const nonBlockLines = new Set();
+  const markNonBlock = (from, to) => {
+    const a = doc.lineAt(from).number, b = to > from ? doc.lineAt(to - 1).number : a;
+    for (let n = a; n <= b; n++) nonBlockLines.add(n);
+  };
 
   // The drawn or hidden inline decoration a change lies inside, where an <ins> mark would not show.
   const drawnAround = (from, to) => {
@@ -406,9 +459,23 @@ function buildDecoAndGroups(state) {
     return hit;
   };
 
+  // Block widgets cannot sit inside any replace range or across a flowed paragraph newline.
+  const canBlock = (pos, side) => {
+    let blocked = false;
+    page.between(Math.max(0, pos - 1), Math.min(doc.length, pos + 1), (f, t, d) => {
+      if (t <= f || !(d.spec.block || d.spec.widget || d === HIDE_INLINE)) return undefined;
+      if (f < pos && t > pos) { blocked = true; return false; }
+      if (side < 0 && !d.spec.block && f < pos && t === pos) { blocked = true; return false; }
+      if (side > 0 && !d.spec.block && f === pos && t > pos) { blocked = true; return false; }
+      return undefined;
+    });
+    return !blocked;
+  };
+
   for (const c of list) {
     const around = drawnAround(c.from, c.to);
     if (around) {
+      markNonBlock(c.from, c.to);
       let span = null;
       if (around.kind === 'widget') span = [around.f, around.t];
       else span = ownerSpan(tokens, c.from, c.to);
@@ -431,10 +498,26 @@ function buildDecoAndGroups(state) {
     const gi = groups.length;
     groups.push({ from: c.from, to: c.to, anchor: c.from, changes: [c], summary: '' });
     if (c.para) {       // the words are the same; the paragraphs are not
+      markNonBlock(c.from, c.to);
       out.push(Decoration.widget({ widget: c.para === 'split' ? new Break(gi) : new Removed(cachedRemovedHtml('\n\n', ctx), false, gi), side: -1 }).range(c.from));
       continue;
     }
     const hasIns = c.to > c.from && !BLANK.test(c.ins);
+    if (!hasIns && !BLANK.test(c.del)) {
+      const line = doc.lineAt(c.from);
+      let blockSide = 0;
+      if (c.from === line.from && /\r?\n[ \t]*$/.test(c.del) && canBlock(c.from, -1)) blockSide = -1;
+      else if (c.from === line.to && /^\r?\n/.test(c.del) && canBlock(c.from, 1)) blockSide = 1;
+      if (blockSide) {
+        const listDepth = !isSource && parsed && parsed.pre
+          ? parsed.pre.listRanges.reduce((d, r) => d + (c.from > r[0] && c.from < r[1] ? 1 : 0), 0)
+          : 0;
+        out.push(Decoration.widget({ widget: new Removed(removedBlockHtml(c.del, ctx, listDepth, isSource), false, gi, true), side: blockSide, block: true }).range(c.from));
+        blockDelLines.add(line.number);
+        continue;
+      }
+    }
+    markNonBlock(c.from, c.to);
     // CodeMirror puts a cm-widgetBuffer between <del> and <ins>, so the gap lives on <del> itself
     if (!BLANK.test(c.del)) {
       const sep = hasIns && !/\s$/.test(c.del) && !/^\s/.test(c.ins);
@@ -451,7 +534,9 @@ function buildDecoAndGroups(state) {
       attributes: { title: 'Changed since the commit\n' + m.say.join('\n'), 'data-chg': String(m.gi) },
     }).range(m.f, m.t));
   }
-  return { deco: Decoration.set(out, true), groups };
+  const blockDelOnly = new Set();
+  for (const n of blockDelLines) if (!nonBlockLines.has(n)) blockDelOnly.add(n);
+  return { deco: Decoration.set(out, true), groups, blockDelOnly };
 }
 
 const changesDeco = StateField.define({
@@ -459,6 +544,7 @@ const changesDeco = StateField.define({
   update(v, tr) {
     if (tr.docChanged || tr.startState.field(diffField) !== tr.state.field(diffField) ||
         tr.startState.field(decoField) !== tr.state.field(decoField) ||
+        tr.startState.field(modeField, false) !== tr.state.field(modeField, false) ||
         tr.startState.field(externalField, false) !== tr.state.field(externalField, false)) {
       return buildDecoAndGroups(tr.state);
     }
@@ -470,8 +556,8 @@ const changesDeco = StateField.define({
 // ------------------------------------------------------------------ the bar in the margin
 
 class Bar {
-  constructor(kind, x, y, h, from, to) { this.kind = kind; this.x = x; this.y = y; this.h = h; this.from = from; this.to = to; }
-  eq(o) { return o.kind === this.kind && o.x === this.x && o.y === this.y && o.h === this.h && o.from === this.from && o.to === this.to; }
+  constructor(kind, x, y, h, from, to, chg = -1) { this.kind = kind; this.x = x; this.y = y; this.h = h; this.from = from; this.to = to; this.chg = chg; }
+  eq(o) { return o.kind === this.kind && o.x === this.x && o.y === this.y && o.h === this.h && o.from === this.from && o.to === this.to && o.chg === this.chg; }
   draw() { return this.place(document.createElement('div')); }
   update(el) { this.place(el); return true; }
   place(el) {
@@ -479,6 +565,8 @@ class Bar {
     el.title = 'Click to review or revert this change';
     el.dataset.from = String(this.from);
     el.dataset.to = String(this.to);
+    if (this.chg >= 0) el.dataset.chg = String(this.chg);
+    else delete el.dataset.chg;
     el.style.left = this.x + 'px';
     el.style.top = this.y + 'px';
     el.style.height = this.h + 'px';
@@ -490,6 +578,7 @@ function bars(view) {
   const { state } = view, doc = state.doc;
   const lines = changedLines(state);
   if (!lines.size) return [];
+  const { blockDelOnly } = state.field(changesDeco, false) || { blockDelOnly: new Set() };
   const round = (v) => Math.round(v * 10) / 10;
   // laid out as the line numbers are (lines.js): in the scroller's coordinates, in the gap left of the text
   const sr = view.scrollDOM.getBoundingClientRect();
@@ -498,7 +587,7 @@ function bars(view) {
   const content = view.contentDOM.getBoundingClientRect();
   const x = round(content.left + parseFloat(getComputedStyle(view.contentDOM).paddingLeft) * view.scaleX - left0 - 7 * view.scaleX);
   const out = [];
-  const pushBar = (kind, y, h, from, to) => {
+  const pushBar = (kind, y, h, from, to, chg = -1) => {
     const prev = out[out.length - 1];
     // Merge overlapping bars (e.g. flowed source lines sharing a visual row) so two bars never stack on top of each other.
     if (prev && y < prev.y + prev.h - 1 && prev.y < y + h - 1) {
@@ -509,9 +598,10 @@ function bars(view) {
       if (prev.kind !== kind) prev.kind = 'mod';
       prev.from = Math.min(prev.from, from);
       prev.to = Math.max(prev.to, to);
+      prev.chg = -1;
       return;
     }
-    out.push(new Bar(kind, x, y, h, from, to));
+    out.push(new Bar(kind, x, y, h, from, to, chg));
   };
   for (const block of view.viewportLineBlocks) {
     for (const b of Array.isArray(block.type) ? block.type : [block]) {
@@ -521,9 +611,9 @@ function bars(view) {
           const line = doc.lineAt(pos);
           pos = line.to + 1;
           const kind = lines.get(line.number);
-          if (!kind) continue;
+          if (!kind || (kind === 'del' && blockDelOnly.has(line.number))) continue;
           if (single) {
-            // A standalone line's block height already covers any <del> block widgets on it.
+            // A standalone line's block height already covers any inline <del> widgets on it.
             const y = round(view.documentTop + b.top * view.scaleY - top0);
             const h = round(Math.max(4, b.height * view.scaleY));
             pushBar(kind, y, h, line.from, line.to);
@@ -533,12 +623,16 @@ function bars(view) {
           if (!a) continue;
           pushBar(kind, round(a.top - top0), round(Math.max(4, (z ? Math.max(z.bottom, a.bottom) : a.bottom) - a.top)), line.from, line.to);
         }
+      } else if (b.widget instanceof Removed && b.height > 0) {
+        const y = round(view.documentTop + b.top * view.scaleY - top0);
+        const h = round(Math.max(4, b.height * view.scaleY));
+        pushBar('del', y, h, b.from, b.to, b.widget.chg);
       } else if (b.widget && b.length > 0 && b.height > 0) {
         // a table, a figure, a display: one bar for the lines it stands for
         let kind = null;
         for (let n = doc.lineAt(b.from).number, e = doc.lineAt(b.to).number; n <= e; n++) {
           const k = lines.get(n);
-          if (k) kind = kind && kind !== k ? 'mod' : k;
+          if (k && !(k === 'del' && blockDelOnly.has(n))) kind = kind && kind !== k ? 'mod' : k;
         }
         if (kind) pushBar(kind === 'del' ? 'mod' : kind, round(view.documentTop + (b.top + 3) * view.scaleY - top0), round(Math.max(4, (b.height - 6) * view.scaleY)), b.from, b.to);
       }
@@ -797,6 +891,15 @@ const popoverDomPlugin = ViewPlugin.fromClass(class {
         e.preventDefault();
         e.stopPropagation();
         clearHoverTimers(this.view);
+        if (bar.dataset.barChg != null) {
+          const gi = Number(bar.dataset.barChg);
+          const g = this.view.state.field(changesDeco).groups[gi];
+          if (g) {
+            const summary = g.summary || g.changes.map(describeChange).filter(Boolean).join('\n');
+            this.view.dispatch({ effects: setPopover.of({ anchor: g.anchor, changes: g.changes, summary, pinned: true, groupIdx: gi }) });
+            return;
+          }
+        }
         const from = Number(bar.dataset.from), to = Number(bar.dataset.to);
         const hits = changesInRange(this.view.state, from, to);
         if (!hits.length) return;
