@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2
+
+- **Whole-line deleted blocks in git diffs**: deleting a full list item or standalone line now
+  renders as its own struck-through block above the following line (preserving list bullet
+  alignment and scoping the red margin bar to the deleted block only) instead of merging inline
+  into the next item and leaving its bullet trailing at the end of the deleted text.
+- **README badges**: replaced the retired Shields.io VS Code Marketplace badges with live
+  `vsmarketplacebadges.dev` badges and added live Open VSX version and download badges.
+
 ## 0.9.1
 
 - Updated `README.md` and the extension description for both LaTeX and Markdown support.
