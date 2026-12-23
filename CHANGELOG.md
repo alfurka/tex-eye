@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.3
+
+- **Cell-editable Markdown tables + `</>` source toggle**: Markdown GFM pipe tables now use the
+  same in-place cell editor as LaTeX tables—click any header or body cell to edit directly
+  (`Tab`/`Shift+Tab`, `Enter`/`Shift+Enter`, `ArrowUp`/`ArrowDown`, `Cmd/Ctrl+Enter` to insert a
+  row below, `Escape` to cancel), with automatic pipe escaping outside inline backtick code spans
+  and trailing-backslash protection. A subtle `</>` button in the top-right corner (or
+  `Cmd/Ctrl+click`) opens the raw source with a live rendered preview underneath.
+- **Horizontal scrollbars on wide equations and tables**: dragging or clicking the horizontal
+  scrollbar on wide display equations (`.tv-display`) or wide LaTeX/Markdown tables
+  (`.tv-tablewrap`) now scrolls cleanly across classic (Windows/Linux) and overlay (macOS)
+  scrollbars without opening raw source, while an ordinary click on the equation still opens
+  source as before.
+- **Rendering speed & scroll stability**:
+  - Switched non-revealed inline and display math to lazy `toDOM()` KaTeX rendering (`MathWidget`)
+    so off-screen formulas are not eagerly rendered on file open or preamble macro edits.
+  - Added in-place `updateDOM()` for live math/table previews (avoiding DOM teardown and preserving
+    horizontal scroll position while typing).
+  - Cached rendered bibliography author strings in `citeInfo()` and dynamically split static vs
+    ref/cite-dependent table caches so adding sections or labels no longer invalidates ref-free
+    tables.
+  - Added aspect-ratio and measured-height caching for figures, display equations, and tables to
+    reduce scroll jumping in long documents (reset automatically on layout config changes).
+
 ## 0.9.2
 
 - **Whole-line deleted blocks in git diffs**: deleting a full list item or standalone line now
