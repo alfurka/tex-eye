@@ -188,11 +188,30 @@ export default async function (t) {
     `scrollbar-bottom mousedown+scroll on .tv-display keeps formula rendered without opening source (${JSON.stringify(afterDrag)})`,
   );
 
+  // Single-clicking the bottom scrollbar strip without scrolling (e.g. Windows 11 Fluent / macOS overlay
+  // scrollbar thumb or arrow click) must NOT open raw source.
+  eqBox = await findWideEq();
+  await page.mouse.click(eqBox.left + 8, eqBox.bottom - 3);
+  await t.sleep(150);
+  const afterBarClick = await page.evaluate(() => ({
+    connected: !!window.__wideEqEl?.isConnected,
+    hasSrc: [...document.querySelectorAll('.tv-src-line')].some((n) => n.textContent.includes('a_{40}')),
+  }));
+  t.assert(
+    afterBarClick.connected && !afterBarClick.hasSrc,
+    `clicking bottom scrollbar strip without scrolling keeps formula rendered (${JSON.stringify(afterBarClick)})`,
+  );
+
   // (b) Ordinary click on formula body (without scrolling) opens raw source + .tv-display.tv-preview,
   // and typing updates .tv-display.tv-preview in place via updateDOM while preserving scrollLeft.
   eqBox = await findWideEq();
+  const bodyClickY = await page.evaluate(() => {
+    const kd = window.__wideEqEl?.querySelector('.katex-display');
+    const r = (kd || window.__wideEqEl).getBoundingClientRect();
+    return r.top + r.height / 2;
+  });
   await page.evaluate(() => { window.getSelection()?.removeAllRanges(); });
-  await page.mouse.click(eqBox.left + eqBox.width / 2, eqBox.top + eqBox.height / 2);
+  await page.mouse.click(eqBox.left + eqBox.width / 2, bodyClickY);
   await t.sleep(200);
   const openedPreview = await page.evaluate(() => {
     const prev = document.querySelector('.tv-display.tv-preview');

@@ -264,28 +264,63 @@ function rememberHeight(key, el) {
   });
 }
 
-function ignoreScrollableMouseDown(e) {
-  if (e.type === 'mousedown' && e.button === 0 && !e.shiftKey) {
-    const t = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target;
-    const el = t && typeof t.closest === 'function' ? t.closest('.tv-display, .tv-tablewrap') : null;
-    if (el && el.scrollWidth > el.clientWidth) return true;
-  }
-  if (e.type === 'selectionchange') {
-    const sel = typeof document !== 'undefined' && document.getSelection ? document.getSelection() : null;
-    const n = sel && sel.anchorNode;
-    const t = n && n.nodeType === 3 ? n.parentElement : n;
-    const el = t && typeof t.closest === 'function' ? t.closest('.tv-display, .tv-tablewrap') : null;
-    if (el && el.scrollWidth > el.clientWidth) return true;
-  }
-  return false;
+function ignoreScrollableEvent(e, fallbackEl = null) {
+  if (e.type === 'mousedown' && (e.button !== 0 || e.shiftKey)) return false;
+  const raw = e.type === 'selectionchange'
+    ? (typeof document !== 'undefined' && document.getSelection ? document.getSelection()?.anchorNode : null)
+    : e.target;
+  const t = raw && raw.nodeType === 3 ? raw.parentElement : raw;
+  const el = (t && typeof t.closest === 'function' ? t.closest('.tv-display, .tv-tablewrap') : null) || fallbackEl;
+  return !!(el && el.scrollWidth > el.clientWidth);
 }
 
-// Allows dragging horizontal scrollbars on overflowing display math / table containers across
-// classic (Win/Linux) and overlay (macOS) scrollbars while still opening source on an ordinary click.
+// Allows dragging/clicking horizontal scrollbars on overflowing display math / table containers across
+// classic (Win/Linux) and overlay (Windows 11 Fluent / macOS) scrollbars and any zoom level, while
+// still opening raw source on an ordinary click on the rendered formula itself.
 function attachScrollReveal(el, view) {
   let down = false, startScroll = 0, scrolled = false, downX = 0, downY = 0;
+  let releaseGuard = null;
+
+  const isScrollbarHit = (e) => {
+    if (e.target === el) return true;
+    const rect = el.getBoundingClientRect();
+    const sy = view.scaleY || 1;
+    if (e.clientY - rect.top - (el.clientTop || 0) * sy >= el.clientHeight * sy) return true;
+    const kd = el.querySelector('.katex-display');
+    if (kd && e.clientY > kd.getBoundingClientRect().bottom + 2) return true;
+    return false;
+  };
+
+  const guardSelection = () => {
+    if (releaseGuard) releaseGuard();
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const stopSel = (ev) => { ev.stopImmediatePropagation(); };
+    let timer = null;
+    const clear = () => {
+      if (timer != null) { clearTimeout(timer); timer = null; }
+      document.removeEventListener('selectionchange', stopSel, true);
+      window.removeEventListener('mouseup', onEnd, true);
+      window.removeEventListener('blur', clear);
+      if (releaseGuard === clear) releaseGuard = null;
+    };
+    const onEnd = () => {
+      if (timer != null) clearTimeout(timer);
+      timer = setTimeout(clear, 0);
+    };
+    document.addEventListener('selectionchange', stopSel, true);
+    window.addEventListener('mouseup', onEnd, true);
+    window.addEventListener('blur', clear);
+    releaseGuard = clear;
+  };
+
   el.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.shiftKey || el.scrollWidth <= el.clientWidth) { down = false; return; }
+    e.stopPropagation();
+    guardSelection();
+    if (isScrollbarHit(e)) {
+      down = false;
+      return;
+    }
     down = true;
     startScroll = el.scrollLeft;
     scrolled = false;
@@ -297,12 +332,11 @@ function attachScrollReveal(el, view) {
     const wasDown = down;
     down = false;
     if (!wasDown || !el.isConnected || el.scrollWidth <= el.clientWidth) return;
-    if (scrolled || el.scrollLeft !== startScroll) return;
-    const rect = el.getBoundingClientRect();
-    if (e.clientY - rect.top - (el.clientTop || 0) >= el.clientHeight) return;
+    if (scrolled || el.scrollLeft !== startScroll || isScrollbarHit(e)) return;
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
     const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
     if (sel && !sel.isCollapsed) return;
+    if (releaseGuard) releaseGuard();
     let pos;
     try { pos = view.posAtDOM(el); } catch { return; }
     if (pos == null) return;
@@ -318,6 +352,7 @@ export class MathWidget extends WidgetType {
     this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
     this.before = before; this.after = after;
     this.heightKey = tag === 'div' ? `M|${display}|${tex}|${gen}` : null;
+    this.dom = null;
   }
   eq(o) {
     return o instanceof MathWidget &&
@@ -333,7 +368,10 @@ export class MathWidget extends WidgetType {
     if (!this.display) html = withGlue(html, this.before, this.after);
     el.innerHTML = html;
     if (this.attrs) for (const k in this.attrs) el.setAttribute(k, this.attrs[k]);
-    if (this.display) attachScrollReveal(el, view);
+    if (this.display) {
+      this.dom = el;
+      attachScrollReveal(el, view);
+    }
     if (this.heightKey) rememberHeight(this.heightKey, el);
     return el;
   }
@@ -345,7 +383,7 @@ export class MathWidget extends WidgetType {
     return this.est;
   }
   ignoreEvent(e) {
-    return this.display ? ignoreScrollableMouseDown(e) : false;
+    return this.display ? ignoreScrollableEvent(e, this.dom) : false;
   }
 }
 
@@ -353,6 +391,7 @@ class HtmlWidget extends WidgetType {
   constructor(html, cls, tag = 'span', est = -1, attrs = null) {
     super();
     this.html = html; this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
+    this.dom = null;
   }
   eq(o) {
     return o instanceof HtmlWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
@@ -362,8 +401,9 @@ class HtmlWidget extends WidgetType {
     el.className = this.cls;
     el.innerHTML = this.html;
     if (this.attrs) for (const k in this.attrs) el.setAttribute(k, this.attrs[k]);
-    if (!this.cls.includes('tv-preview') && (this.cls.includes('tv-display') || this.cls.includes('tv-tablewrap'))) {
-      attachScrollReveal(el, view);
+    if (this.cls.includes('tv-display') || this.cls.includes('tv-tablewrap')) {
+      this.dom = el;
+      if (!this.cls.includes('tv-preview')) attachScrollReveal(el, view);
     }
     return el;
   }
@@ -379,11 +419,12 @@ class HtmlWidget extends WidgetType {
     if (this.attrs) {
       for (const k in this.attrs) if (k !== 'style' && k !== 'data-input') dom.setAttribute(k, this.attrs[k]);
     }
+    this.dom = dom;
     return true;
   }
   get estimatedHeight() { return this.est; }
   ignoreEvent(e) {
-    return (this.cls.includes('tv-display') || this.cls.includes('tv-tablewrap')) ? ignoreScrollableMouseDown(e) : false;
+    return (this.cls.includes('tv-display') || this.cls.includes('tv-tablewrap')) ? ignoreScrollableEvent(e, this.dom) : false;
   }
 }
 

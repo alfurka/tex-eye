@@ -83,7 +83,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
 .tv-math { cursor: text; }
 .tv-glue { font-family: var(--tv-font); font-size: calc(1em / 1.08); }
 .tv-nowrap { white-space: nowrap; }
-.tv-display { text-align: center; padding: 0.5em 0 0.5em calc(var(--tv-indent, 0) * 1.9em); overflow-x: auto; overflow-y: hidden; cursor: text; }
+.tv-display { text-align: center; padding: 0.5em 0 0.65em calc(var(--tv-indent, 0) * 1.9em); overflow-x: auto; overflow-y: hidden; cursor: text; user-select: none; }
 .tv-display .katex-display { margin: 0; }
 .tv-display-inline { display: inline-block; width: 100%; padding: 0.3em 0; }
 .tv-preview { background: var(--tv-tint); border-bottom: 1px dashed var(--tv-rule); }
