@@ -2,7 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
-import { scanMarkdown, mdInlineToHtml, mdTableHtml } from '../src/webview/markdown.js';
+import {
+  scanMarkdown, mdInlineToHtml, mdTableHtml,
+  mdTableInsertRow, mdTableDeleteRow, mdTableInsertCol, mdTableDeleteCol,
+} from '../src/webview/markdown.js';
 import { diffField, setDiffBase, changeList, revertChange, removedHtml } from '../src/webview/changes.js';
 
 test('frontmatter sets bodyFrom and headings parse with levels and optional closing hashes', () => {
@@ -296,3 +299,421 @@ test('GFM table indented and no-outer-pipe styles produce valid rowAdd, headerEn
   );
 });
 
+function parseTable(md) {
+  const tok = scanMarkdown(md).tokens.find((t) => t.type === 'md-table');
+  assert.ok(tok, `expected md-table in:\n${md}`);
+  return { tok, src: md.slice(tok.from, tok.to) };
+}
+
+function applyTableEdit(src, edit) {
+  assert.ok(edit, 'expected non-null edit');
+  return src.slice(0, edit.from) + edit.insert + src.slice(edit.to);
+}
+
+test('mdTableInsertRow inserts above/below header and body rows with single-line edits and guards', () => {
+  const md = [
+    '| Name | Score | Ratio |',
+    '|:-----|:-----:|------:|',
+    '| Ada  | 99    | 0.99  |',
+    '| Bob  | 85    | 0.85  |',
+  ].join('\n');
+  const { tok, src } = parseTable(md);
+
+  // Guards
+  assert.equal(mdTableInsertRow(src, tok, 0, 'above'), null, 'cannot insert above header');
+  assert.equal(mdTableInsertRow(src, tok, -1, 'below'), null);
+  assert.equal(mdTableInsertRow(src, tok, 3, 'below'), null);
+  assert.equal(mdTableInsertRow(src, tok, 1, 'left'), null);
+
+  // Insert below header -> new body row 0 (DOM row 1)
+  const belowHead = mdTableInsertRow(src, tok, 0, 'below');
+  assert.equal(belowHead.from, belowHead.to, 'single-line insertion must be pure insert');
+  assert.deepEqual(belowHead.focus, { r: 1, c: 0 });
+  const outHead = applyTableEdit(src, belowHead);
+  assert.equal(outHead.split('\n')[0], '| Name | Score | Ratio |');
+  assert.equal(outHead.split('\n')[3], '| Ada  | 99    | 0.99  |');
+  const tHead = parseTable(outHead).tok;
+  assert.deepEqual(tHead.header, ['Name', 'Score', 'Ratio']);
+  assert.deepEqual(tHead.aligns, ['left', 'center', 'right']);
+  assert.deepEqual(tHead.rows, [
+    ['', '', ''],
+    ['Ada', '99', '0.99'],
+    ['Bob', '85', '0.85'],
+  ]);
+
+  // Insert above first body row (rowIndex = 1) -> same insertion offset as below header
+  const above1 = mdTableInsertRow(src, tok, 1, 'above');
+  assert.equal(above1.from, tok.headerEnd);
+  assert.deepEqual(above1.focus, { r: 1, c: 0 });
+  assert.deepEqual(parseTable(applyTableEdit(src, above1)).tok.rows, [
+    ['', '', ''],
+    ['Ada', '99', '0.99'],
+    ['Bob', '85', '0.85'],
+  ]);
+
+  // Insert below first body row (rowIndex = 1) -> between Ada and Bob
+  const below1 = mdTableInsertRow(src, tok, 1, 'below');
+  assert.deepEqual(below1.focus, { r: 2, c: 0 });
+  assert.deepEqual(parseTable(applyTableEdit(src, below1)).tok.rows, [
+    ['Ada', '99', '0.99'],
+    ['', '', ''],
+    ['Bob', '85', '0.85'],
+  ]);
+
+  // Insert above last body row (rowIndex = 2) -> between Ada and Bob
+  const above2 = mdTableInsertRow(src, tok, 2, 'above');
+  assert.deepEqual(above2.focus, { r: 2, c: 0 });
+  assert.deepEqual(parseTable(applyTableEdit(src, above2)).tok.rows, [
+    ['Ada', '99', '0.99'],
+    ['', '', ''],
+    ['Bob', '85', '0.85'],
+  ]);
+
+  // Insert below last body row (rowIndex = 2) -> appended at end
+  const below2 = mdTableInsertRow(src, tok, 2, 'below');
+  assert.deepEqual(below2.focus, { r: 3, c: 0 });
+  assert.deepEqual(parseTable(applyTableEdit(src, below2)).tok.rows, [
+    ['Ada', '99', '0.99'],
+    ['Bob', '85', '0.85'],
+    ['', '', ''],
+  ]);
+
+  // Header-only table (0 body rows): insert below header creates first body row
+  const emptyBody = '| A | B |\n|---|---:|';
+  const { tok: emptyTok, src: emptySrc } = parseTable(emptyBody);
+  const addFirst = mdTableInsertRow(emptySrc, emptyTok, 0, 'below');
+  assert.deepEqual(addFirst.focus, { r: 1, c: 0 });
+  const tFirst = parseTable(applyTableEdit(emptySrc, addFirst)).tok;
+  assert.deepEqual(tFirst.header, ['A', 'B']);
+  assert.deepEqual(tFirst.aligns, ['left', 'right']);
+  assert.deepEqual(tFirst.rows, [['', '']]);
+
+  // CRLF line endings preserved cleanly
+  const crlf = '| A | B |\r\n|---|---|\r\n| 1 | 2 |\r\n';
+  const { tok: crTok, src: crSrc } = parseTable(crlf);
+  const crEdit = mdTableInsertRow(crSrc, crTok, 1, 'below');
+  assert.ok(crEdit.insert.startsWith('\r\n'));
+  const crDoc = crlf.slice(0, crTok.from + crEdit.from) + crEdit.insert + crlf.slice(crTok.from + crEdit.to);
+  assert.ok(!crDoc.includes('\r\r\n') && !/(?<!\r)\n/.test(crDoc), 'must preserve pure CRLF');
+  assert.deepEqual(parseTable(crDoc).tok.rows, [['1', '2'], ['', '']]);
+});
+
+test('mdTableDeleteRow deletes first, middle, last, and only body rows while guarding header', () => {
+  const md = [
+    '# Report',
+    '',
+    '| Col1 | Col2 |',
+    '|:-----|-----:|',
+    '| r1a  | r1b  |',
+    '| r2a  | r2b  |',
+    '| r3a  | r3b  |',
+    '',
+    'Footer text.',
+  ].join('\n');
+  const { tok, src } = parseTable(md);
+
+  // Guards
+  assert.equal(mdTableDeleteRow(src, tok, 0), null, 'cannot delete header row');
+  assert.equal(mdTableDeleteRow(src, tok, -1), null);
+  assert.equal(mdTableDeleteRow(src, tok, 4), null);
+
+  // Delete first body row (rowIndex = 1)
+  const del1 = mdTableDeleteRow(src, tok, 1);
+  assert.equal(del1.insert, '');
+  assert.deepEqual(del1.focus, { r: 1, c: 0 });
+  const doc1 = md.slice(0, tok.from + del1.from) + md.slice(tok.from + del1.to);
+  assert.ok(doc1.startsWith('# Report\n\n| Col1 | Col2 |\n|:-----|-----:|\n| r2a  | r2b  |\n'));
+  assert.ok(doc1.endsWith('\n\nFooter text.'));
+  const t1 = parseTable(doc1).tok;
+  assert.deepEqual(t1.header, ['Col1', 'Col2']);
+  assert.deepEqual(t1.aligns, ['left', 'right']);
+  assert.deepEqual(t1.rows, [['r2a', 'r2b'], ['r3a', 'r3b']]);
+
+  // Delete middle body row (rowIndex = 2)
+  const del2 = mdTableDeleteRow(src, tok, 2);
+  assert.deepEqual(del2.focus, { r: 2, c: 0 });
+  const t2 = parseTable(applyTableEdit(src, del2)).tok;
+  assert.deepEqual(t2.rows, [['r1a', 'r1b'], ['r3a', 'r3b']]);
+
+  // Delete last body row (rowIndex = 3) -> focus clamps to remaining last row (2)
+  const del3 = mdTableDeleteRow(src, tok, 3);
+  assert.deepEqual(del3.focus, { r: 2, c: 0 });
+  const doc3 = md.slice(0, tok.from + del3.from) + md.slice(tok.from + del3.to);
+  assert.ok(doc3.endsWith('| r2a  | r2b  |\n\nFooter text.'));
+  assert.deepEqual(parseTable(doc3).tok.rows, [['r1a', 'r1b'], ['r2a', 'r2b']]);
+
+  // Delete the only body row -> leaves valid header+sep table with focus on header (r: 0)
+  const single = '| H1 | H2 |\n|:---:|---:|\n| only | row |';
+  const { tok: sTok, src: sSrc } = parseTable(single);
+  const delOnly = mdTableDeleteRow(sSrc, sTok, 1);
+  assert.deepEqual(delOnly.focus, { r: 0, c: 0 });
+  const afterOnly = applyTableEdit(sSrc, delOnly);
+  assert.equal(afterOnly, '| H1 | H2 |\n|:---:|---:|');
+  const tOnly = parseTable(afterOnly).tok;
+  assert.deepEqual(tOnly.header, ['H1', 'H2']);
+  assert.deepEqual(tOnly.aligns, ['center', 'right']);
+  assert.deepEqual(tOnly.rows, []);
+
+  // CRLF deletion preserves surrounding CRLF cleanly
+  const crlf = '| A | B |\r\n|---|---|\r\n| 1 | 2 |\r\n| 3 | 4 |\r\n';
+  const { tok: crTok, src: crSrc } = parseTable(crlf);
+  const crDel1 = mdTableDeleteRow(crSrc, crTok, 1);
+  const crDoc1 = crlf.slice(0, crTok.from + crDel1.from) + crlf.slice(crTok.from + crDel1.to);
+  assert.equal(crDoc1, '| A | B |\r\n|---|---|\r\n| 3 | 4 |\r\n');
+  assert.deepEqual(parseTable(crDoc1).tok.rows, [['3', '4']]);
+});
+
+test('mdTableInsertCol inserts left/right preserving alignments, escapes, code spans, ragged rows, indent, and pipe styles', () => {
+  const md = [
+    '| Name | Code | Escaped |',
+    '|:-----|:----:|--------:|',
+    '| Alice | `a|b` | x \\| y |',
+    '| Bob | ``c|d`` | z\\\\|',
+  ].join('\n');
+  const { tok, src } = parseTable(md);
+
+  // Guards
+  assert.equal(mdTableInsertCol(src, tok, -1, 'left'), null);
+  assert.equal(mdTableInsertCol(src, tok, 3, 'right'), null);
+  assert.equal(mdTableInsertCol(src, tok, 0, 'above'), null);
+
+  // Insert left at start (col 0) with activeRow = 2
+  const leftStart = mdTableInsertCol(src, tok, 0, 'left', 2);
+  assert.deepEqual(leftStart.focus, { r: 2, c: 0 });
+  const tLS = parseTable(applyTableEdit(src, leftStart)).tok;
+  assert.deepEqual(tLS.header, ['', 'Name', 'Code', 'Escaped']);
+  assert.deepEqual(tLS.aligns, ['left', 'left', 'center', 'right']);
+  assert.deepEqual(tLS.rows, [
+    ['', 'Alice', '`a|b`', 'x \\| y'],
+    ['', 'Bob', '``c|d``', 'z\\\\'],
+  ]);
+
+  // Insert right in middle (col 1 -> insertAt 2) with out-of-range activeRow clamped
+  const rightMid = mdTableInsertCol(src, tok, 1, 'right', 99);
+  assert.deepEqual(rightMid.focus, { r: 2, c: 2 });
+  const tRM = parseTable(applyTableEdit(src, rightMid)).tok;
+  assert.deepEqual(tRM.header, ['Name', 'Code', '', 'Escaped']);
+  assert.deepEqual(tRM.aligns, ['left', 'center', 'left', 'right']);
+  assert.deepEqual(tRM.rows, [
+    ['Alice', '`a|b`', '', 'x \\| y'],
+    ['Bob', '``c|d``', '', 'z\\\\'],
+  ]);
+
+  // Insert left in middle (col 1 -> insertAt 1)
+  const leftMid = mdTableInsertCol(src, tok, 1, 'left', 1);
+  assert.deepEqual(leftMid.focus, { r: 1, c: 1 });
+  const tLM = parseTable(applyTableEdit(src, leftMid)).tok;
+  assert.deepEqual(tLM.header, ['Name', '', 'Code', 'Escaped']);
+  assert.deepEqual(tLM.aligns, ['left', 'left', 'center', 'right']);
+  assert.deepEqual(tLM.rows[0], ['Alice', '', '`a|b`', 'x \\| y']);
+
+  // Insert right at end (col 2 -> insertAt 3)
+  const rightEnd = mdTableInsertCol(src, tok, 2, 'right', 0);
+  assert.deepEqual(rightEnd.focus, { r: 0, c: 3 });
+  const tRE = parseTable(applyTableEdit(src, rightEnd)).tok;
+  assert.deepEqual(tRE.header, ['Name', 'Code', 'Escaped', '']);
+  assert.deepEqual(tRE.aligns, ['left', 'center', 'right', 'left']);
+  assert.deepEqual(tRE.rows[0], ['Alice', '`a|b`', 'x \\| y', '']);
+
+  // Ragged short rows padded cleanly before splicing
+  const ragged = [
+    '| A | B | C |',
+    '|:---|:---:|---:|',
+    '| only-one |',
+    '| two | cells |',
+  ].join('\n');
+  const { tok: rTok, src: rSrc } = parseTable(ragged);
+  const rIns = mdTableInsertCol(rSrc, rTok, 2, 'left', 1);
+  const tRagged = parseTable(applyTableEdit(rSrc, rIns)).tok;
+  assert.deepEqual(tRagged.header, ['A', 'B', '', 'C']);
+  assert.deepEqual(tRagged.aligns, ['left', 'center', 'left', 'right']);
+  assert.deepEqual(tRagged.rows, [
+    ['only-one', '', '', ''],
+    ['two', 'cells', '', ''],
+  ]);
+
+  // Indented table preserves leading indent on every line
+  const indented = [
+    '  | Key | Val |',
+    '  |:----|----:|',
+    '  | k1  | v1  |',
+  ].join('\n');
+  const { tok: iTok, src: iSrc } = parseTable(indented);
+  const iOut = applyTableEdit(iSrc, mdTableInsertCol(iSrc, iTok, 0, 'right'));
+  for (const line of iOut.split('\n')) assert.ok(line.startsWith('  |'), `expected indent preserved: ${line}`);
+  const tInd = parseTable(iOut).tok;
+  assert.deepEqual(tInd.header, ['Key', '', 'Val']);
+  assert.deepEqual(tInd.aligns, ['left', 'left', 'right']);
+  assert.deepEqual(tInd.rows, [['k1', '', 'v1']]);
+
+  // No-outer-pipe table: middle insert keeps bare style; start/end inserts re-parse cleanly
+  const bare = [
+    'Name | Score | Grade',
+    '--- | :---: | ---:',
+    'Ada | 99 | A',
+  ].join('\n');
+  const { tok: bTok, src: bSrc } = parseTable(bare);
+  const bMidOut = applyTableEdit(bSrc, mdTableInsertCol(bSrc, bTok, 0, 'right'));
+  assert.ok(!bMidOut.split('\n')[0].startsWith('|') && !bMidOut.split('\n')[0].endsWith('|'));
+  const tBMid = parseTable(bMidOut).tok;
+  assert.deepEqual(tBMid.header, ['Name', '', 'Score', 'Grade']);
+  assert.deepEqual(tBMid.aligns, ['left', 'left', 'center', 'right']);
+  assert.deepEqual(tBMid.rows, [['Ada', '', '99', 'A']]);
+
+  const bStartOut = applyTableEdit(bSrc, mdTableInsertCol(bSrc, bTok, 0, 'left'));
+  const tBStart = parseTable(bStartOut).tok;
+  assert.deepEqual(tBStart.header, ['', 'Name', 'Score', 'Grade']);
+  assert.deepEqual(tBStart.aligns, ['left', 'left', 'center', 'right']);
+  assert.deepEqual(tBStart.rows, [['', 'Ada', '99', 'A']]);
+
+  const bEndOut = applyTableEdit(bSrc, mdTableInsertCol(bSrc, bTok, 2, 'right'));
+  const tBEnd = parseTable(bEndOut).tok;
+  assert.deepEqual(tBEnd.header, ['Name', 'Score', 'Grade', '']);
+  assert.deepEqual(tBEnd.aligns, ['left', 'center', 'right', 'left']);
+  assert.deepEqual(tBEnd.rows, [['Ada', '99', 'A', '']]);
+
+  // CRLF preservation on column insert
+  const crlf = '| A | B |\r\n|:---|---:|\r\n| 1 | 2 |';
+  const { tok: cTok, src: cSrc } = parseTable(crlf);
+  const cOut = applyTableEdit(cSrc, mdTableInsertCol(cSrc, cTok, 0, 'right'));
+  assert.ok(cOut.includes('\r\n') && !/(?<!\r)\n/.test(cOut));
+  const tCr = parseTable(cOut).tok;
+  assert.deepEqual(tCr.header, ['A', '', 'B']);
+  assert.deepEqual(tCr.aligns, ['left', 'left', 'right']);
+  assert.deepEqual(tCr.rows, [['1', '', '2']]);
+});
+
+test('mdTableDeleteCol deletes columns cleanly, guards 1-col tables, and preserves alignments and code spans', () => {
+  const md = [
+    '| Name | Code | Escaped |',
+    '|:-----|:----:|--------:|',
+    '| Alice | `a|b` | x \\| y |',
+    '| Bob | ``c|d`` | z\\\\|',
+  ].join('\n');
+  const { tok, src } = parseTable(md);
+
+  // Guards
+  assert.equal(mdTableDeleteCol(src, tok, -1), null);
+  assert.equal(mdTableDeleteCol(src, tok, 3), null);
+
+  // Delete start col (0)
+  const delStart = mdTableDeleteCol(src, tok, 0, 1);
+  assert.deepEqual(delStart.focus, { r: 1, c: 0 });
+  const tStart = parseTable(applyTableEdit(src, delStart)).tok;
+  assert.deepEqual(tStart.header, ['Code', 'Escaped']);
+  assert.deepEqual(tStart.aligns, ['center', 'right']);
+  assert.deepEqual(tStart.rows, [
+    ['`a|b`', 'x \\| y'],
+    ['``c|d``', 'z\\\\'],
+  ]);
+
+  // Delete middle col (1)
+  const delMid = mdTableDeleteCol(src, tok, 1, 2);
+  assert.deepEqual(delMid.focus, { r: 2, c: 1 });
+  const tMid = parseTable(applyTableEdit(src, delMid)).tok;
+  assert.deepEqual(tMid.header, ['Name', 'Escaped']);
+  assert.deepEqual(tMid.aligns, ['left', 'right']);
+  assert.deepEqual(tMid.rows, [
+    ['Alice', 'x \\| y'],
+    ['Bob', 'z\\\\'],
+  ]);
+
+  // Delete end col (2) -> focus col clamps to cols - 2 (1)
+  const delEnd = mdTableDeleteCol(src, tok, 2, 0);
+  assert.deepEqual(delEnd.focus, { r: 0, c: 1 });
+  const tEnd = parseTable(applyTableEdit(src, delEnd)).tok;
+  assert.deepEqual(tEnd.header, ['Name', 'Code']);
+  assert.deepEqual(tEnd.aligns, ['left', 'center']);
+  assert.deepEqual(tEnd.rows, [
+    ['Alice', '`a|b`'],
+    ['Bob', '``c|d``'],
+  ]);
+
+  // Guard 1-col table: cannot delete the last remaining column
+  const oneCol = '| Solo |\n|:----:|\n| val  |';
+  const { tok: oTok, src: oSrc } = parseTable(oneCol);
+  assert.equal(oTok.header.length, 1);
+  assert.equal(mdTableDeleteCol(oSrc, oTok, 0), null, 'cannot delete the last column');
+
+  // Deleting 2-col no-outer-pipe table down to 1 col still yields a valid 1-col GFM table
+  const bare2 = 'Left | Right\n:--- | ---:\na | b';
+  const { tok: b2Tok, src: b2Src } = parseTable(bare2);
+  const b2Del = mdTableDeleteCol(b2Src, b2Tok, 0, 1);
+  assert.deepEqual(b2Del.focus, { r: 1, c: 0 });
+  const tBare1 = parseTable(applyTableEdit(b2Src, b2Del)).tok;
+  assert.deepEqual(tBare1.header, ['Right']);
+  assert.deepEqual(tBare1.aligns, ['right']);
+  assert.deepEqual(tBare1.rows, [['b']]);
+  assert.equal(mdTableDeleteCol(applyTableEdit(b2Src, b2Del), tBare1, 0), null);
+
+  // Ragged short row + delete middle col
+  const ragged = [
+    '| A | B | C |',
+    '|---|:---:|---:|',
+    '| only-one |',
+  ].join('\n');
+  const { tok: rTok, src: rSrc } = parseTable(ragged);
+  const tRag = parseTable(applyTableEdit(rSrc, mdTableDeleteCol(rSrc, rTok, 1))).tok;
+  assert.deepEqual(tRag.header, ['A', 'C']);
+  assert.deepEqual(tRag.aligns, ['left', 'right']);
+  assert.deepEqual(tRag.rows, [['only-one', '']]);
+});
+
+test('mdTableInsertCol and mdTableDeleteCol pad odd trailing backslash before newly introduced pipes', () => {
+  const bare = [
+    'A | B',
+    '--- | ---',
+    '1 | end\\',
+    '2 | pair\\\\',
+  ].join('\n');
+  const { tok, src } = parseTable(bare);
+
+  // Inserting a column to the right places a pipe after `end\`: must pad so `|` is not escaped.
+  const insOut = applyTableEdit(src, mdTableInsertCol(src, tok, 1, 'right'));
+  const tIns = parseTable(insOut).tok;
+  assert.deepEqual(tIns.header, ['A', 'B', '']);
+  assert.deepEqual(tIns.rows, [
+    ['1', 'end\\', ''],
+    ['2', 'pair\\\\', ''],
+  ]);
+
+  // Deleting col 0 in a 2-col bare table wraps the lone remaining column in outer pipes: must pad `end\`.
+  const delOut = applyTableEdit(src, mdTableDeleteCol(src, tok, 0));
+  assert.ok(delOut.includes('| end\\ |'), `closing pipe not escaped: ${delOut}`);
+  const tDel = parseTable(delOut).tok;
+  assert.deepEqual(tDel.header, ['B']);
+  assert.deepEqual(tDel.rows, [['end\\'], ['pair\\\\']]);
+});
+
+test('asymmetric outer-pipe separator rows support scanning and row/col mutations', () => {
+  const cases = [
+    { md: 'A | B\n|:---|---:\n1 | 2', aligns: ['left', 'right'] },
+    { md: 'A | B\n:---|:---:|\n1 | 2', aligns: ['left', 'center'] },
+  ];
+  for (const { md, aligns } of cases) {
+    const { tok, src } = parseTable(md);
+    assert.deepEqual(tok.header, ['A', 'B']);
+    assert.deepEqual(tok.aligns, aligns);
+    assert.deepEqual(tok.rows, [['1', '2']]);
+
+    // Row insert + delete
+    const rowIns = applyTableEdit(src, mdTableInsertRow(src, tok, 1, 'below'));
+    const tRowIns = parseTable(rowIns).tok;
+    assert.deepEqual(tRowIns.rows, [['1', '2'], ['', '']]);
+    const rowDel = applyTableEdit(rowIns, mdTableDeleteRow(rowIns, tRowIns, 2));
+    assert.deepEqual(parseTable(rowDel).tok.rows, [['1', '2']]);
+
+    // Col insert + delete
+    const colIns = applyTableEdit(src, mdTableInsertCol(src, tok, 0, 'right'));
+    const tColIns = parseTable(colIns).tok;
+    assert.deepEqual(tColIns.header, ['A', '', 'B']);
+    assert.deepEqual(tColIns.aligns, [aligns[0], 'left', aligns[1]]);
+    assert.deepEqual(tColIns.rows, [['1', '', '2']]);
+
+    const colDel = applyTableEdit(colIns, mdTableDeleteCol(colIns, tColIns, 1));
+    const tColDel = parseTable(colDel).tok;
+    assert.deepEqual(tColDel.header, ['A', 'B']);
+    assert.deepEqual(tColDel.aligns, aligns);
+    assert.deepEqual(tColDel.rows, [['1', '2']]);
+  }
+});

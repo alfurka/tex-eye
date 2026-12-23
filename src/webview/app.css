@@ -197,7 +197,7 @@ body { margin: 0; padding: 0 !important; background: var(--tv-bg); color: var(--
   /* a text field of as many rows as its text takes (decorate.js sets its width and height) */
   display: inline-block; vertical-align: top; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.tv-table-tools { position: absolute; top: 2px; right: 2px; opacity: 0.35; transition: opacity 0.12s; }
+.tv-table-tools { position: absolute; top: 2px; right: 2px; z-index: 6; opacity: 0.35; transition: opacity 0.12s; }
 .tv-tablewrap.tv-editable:hover .tv-table-tools, .tv-tablewrap.tv-editable:focus-within .tv-table-tools { opacity: 1; }
 .tv-table-tools button {
   font-family: var(--tv-mono); font-size: 10.5px; line-height: 1; color: var(--tv-dim); background: var(--tv-bg);
@@ -330,5 +330,29 @@ del.tv-del-block { display: block; text-decoration: none; background: none; bord
 }
 .tv-md-table th { font-weight: 700; padding: 0.3em 0.8em; white-space: nowrap; }
 .tv-md-table th .tv-cell-input { font-weight: 400; }
+/* room around markdown tables so floating row/column pills never clip or overlap cell text */
+.tv-tablewrap.tv-md-wrap { padding: 1.85em 2.2em 0.55em 4.5em; overflow-y: hidden; }
+/* hover/focus row and column action pills */
+.tv-tbl-pill {
+  position: absolute; top: 0; left: 0; z-index: 5; display: inline-flex; align-items: center; gap: 1px;
+  padding: 1px; background: var(--tv-bg); border: 1px solid var(--tv-rule); border-radius: 4px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10);
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.1s; user-select: none;
+}
+.tv-tbl-pill.tv-pill-show { opacity: 1; visibility: visible; pointer-events: auto; }
+/* invisible hover bridges between cells and their floating pills */
+.tv-tbl-col-pill::after { content: ''; position: absolute; left: -1px; right: -1px; top: 100%; height: 5px; }
+.tv-tbl-row-pill::after { content: ''; position: absolute; top: -1px; bottom: -1px; left: 100%; width: 7px; }
+.tv-tbl-pill button {
+  font-family: system-ui, -apple-system, sans-serif; font-size: 10.5px; line-height: 1;
+  padding: 3px 5px; border: none; border-radius: 3px;
+  background: transparent; color: var(--tv-dim); cursor: pointer; white-space: nowrap;
+}
+.tv-tbl-pill button:hover { color: var(--tv-fg); background: var(--tv-tint); }
+.tv-tbl-pill button[data-act="del-row"]:hover,
+.tv-tbl-pill button[data-act="del-col"]:hover {
+  color: var(--tv-removed); background: color-mix(in srgb, var(--tv-removed) 12%, transparent);
+}
+.tv-tbl-pill button:disabled { opacity: 0.3; pointer-events: none; cursor: default; }
 .tv-link[data-href] { cursor: pointer; }
 

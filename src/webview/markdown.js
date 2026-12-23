@@ -16,7 +16,7 @@ const MD_ESCAPE = /^\\[\\`*_{}\[\]()#+\-.!~$|>]/;
 const FENCE_OPEN = /^([ \t]{0,3})(`{3,}|~{3,})([^\n]*)$/;
 const ATX_HEAD = /^([ \t]{0,3}(#{1,6})[ \t]+)(.+?)([ \t]+#+[ \t]*)?$/;
 const HR_RE = /^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
-const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/;
+const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*\r?$/;
 const QUOTE_RE = /^([ \t]{0,3}(?:>[ \t]?)+)/;
 const TASK_RE = /^([ \t]*)([-*+])[ \t]+\[([ xX])\][ \t]+/;
 const UL_RE = /^([ \t]*)([-*+])[ \t]+/;
@@ -75,11 +75,8 @@ function splitCellsRaw(line, start, end) {
   return raw;
 }
 
-/**
- * Split a GFM table row into `{ text, from, to }` cell descriptors with offsets relative to
- * `table.from` (`lineOffset = line.from - table.from`), honoring escaped `\|` and code spans.
- */
-function splitTableRowRanges(line, lineOffset = 0, opts = null) {
+/** Compute raw cell slice bounds and outer-pipe flags for a GFM table line. */
+function splitTableRowRaw(line, opts = null) {
   const crEnd = line.endsWith('\r') ? line.length - 1 : line.length;
   let wsLo = 0, wsHi = crEnd;
   while (wsLo < wsHi && /\s/.test(line[wsLo])) wsLo++;
@@ -96,9 +93,14 @@ function splitTableRowRanges(line, lineOffset = 0, opts = null) {
   } else if (!opts.hasLeadPipe && !opts.hasTrailPipe) {
     stripLead = false;
     stripTrail = false;
-    if (leadPipe && trailPipe && opts.cols > 0 && splitCellsRaw(line, indentStart, crEnd).length > opts.cols) {
-      stripLead = true;
-      stripTrail = true;
+    if (opts.cols > 0) {
+      if (leadPipe && trailPipe && splitCellsRaw(line, indentStart, crEnd).length > opts.cols) {
+        stripLead = true;
+        stripTrail = true;
+      } else {
+        if (leadPipe && splitCellsRaw(line, indentStart, crEnd).length > opts.cols) stripLead = true;
+        if (trailPipe && splitCellsRaw(line, stripLead ? wsLo + 1 : indentStart, crEnd).length > opts.cols) stripTrail = true;
+      }
     }
   } else {
     stripLead = opts.hasLeadPipe && leadPipe;
@@ -113,7 +115,19 @@ function splitTableRowRanges(line, lineOffset = 0, opts = null) {
 
   const start = stripLead ? wsLo + 1 : indentStart;
   const end = stripTrail ? wsHi - 1 : crEnd;
-  return splitCellsRaw(line, start, end).map(([a, b]) => {
+  return {
+    crEnd, wsLo, wsHi, indentStart, stripLead, stripTrail,
+    ranges: splitCellsRaw(line, start, end),
+  };
+}
+
+/**
+ * Split a GFM table row into `{ text, from, to }` cell descriptors with offsets relative to
+ * `table.from` (`lineOffset = line.from - table.from`), honoring escaped `\|` and code spans.
+ */
+function splitTableRowRanges(line, lineOffset = 0, opts = null) {
+  const { ranges } = splitTableRowRaw(line, opts);
+  return ranges.map(([a, b]) => {
     let ca = a, cb = b;
     while (ca < cb && /\s/.test(line[ca])) ca++;
     while (cb > ca && /\s/.test(line[cb - 1])) cb--;
@@ -635,11 +649,13 @@ export function scanMarkdown(text) {
           const left = c.startsWith(':'), right = c.endsWith(':');
           return left && right ? 'center' : right ? 'right' : 'left';
         });
+        const lineEnd = (ln) => (ln.text.endsWith('\r') ? ln.to - 1 : ln.to);
+        const sepEnd = lineEnd(sepLine);
         const rowOpts = { hasLeadPipe, hasTrailPipe, cols, indentLen: indent.length };
         const rows = [];
         const rowCells = [];
         const rowEnds = [];
-        let lastTo = sepLine.to;
+        let lastTo = sepEnd;
         let cur = sepLine.next;
         while (cur < n) {
           const rl = lineAt(text, cur);
@@ -647,8 +663,9 @@ export function scanMarkdown(text) {
           const cells = splitTableRowRanges(rl.text, rl.from - l.from, rowOpts);
           rowCells.push(cells);
           rows.push(cells.map((c) => c.text));
-          rowEnds.push(rl.to - l.from);
-          lastTo = rl.to;
+          const rlEnd = lineEnd(rl);
+          rowEnds.push(rlEnd - l.from);
+          lastTo = rlEnd;
           cur = rl.next;
         }
         let rowAdd;
@@ -660,7 +677,7 @@ export function scanMarkdown(text) {
           type: 'md-table', from: l.from, to: lastTo,
           header, aligns, rows,
           headerCells, rowCells,
-          headerEnd: sepLine.to - l.from,
+          headerEnd: sepEnd - l.from,
           rowEnds, rowAdd,
         });
         pos = cur;
@@ -777,3 +794,139 @@ export function mdTableHtml(tok) {
   html += '</tbody></table>';
   return html;
 }
+
+/**
+ * Insert an empty body row above or below DOM row `rowIndex` (`0` = header, `1..rows.length` = body).
+ * Returns an atomic single-line edit `{ from, to, insert, focus }` relative to `tok.from`, or `null`.
+ */
+export function mdTableInsertRow(tableSrc, tok, rowIndex, dir) {
+  if (!tok || !Array.isArray(tok.rows) || !Array.isArray(tok.rowEnds) || tok.headerEnd == null || tok.rowAdd == null) {
+    return null;
+  }
+  if (dir !== 'above' && dir !== 'below') return null;
+  if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex > tok.rows.length) return null;
+  if (dir === 'above' && rowIndex === 0) return null;
+
+  const nl = tableSrc.includes('\r\n') ? '\r\n' : '\n';
+  let at, focusRow;
+  if (dir === 'below') {
+    at = rowIndex === 0 ? tok.headerEnd : tok.rowEnds[rowIndex - 1];
+    focusRow = rowIndex + 1;
+  } else {
+    at = rowIndex === 1 ? tok.headerEnd : tok.rowEnds[rowIndex - 2];
+    focusRow = rowIndex;
+  }
+  if (at == null || at < 0 || at > tableSrc.length) return null;
+  return { from: at, to: at, insert: nl + tok.rowAdd, focus: { r: focusRow, c: 0 } };
+}
+
+/**
+ * Delete body row `rowIndex` (`1..rows.length`); returns `null` for the header row (`0`) or out of range.
+ * Returns an atomic single-line removal `{ from, to, insert: '', focus }` relative to `tok.from`, or `null`.
+ */
+export function mdTableDeleteRow(tableSrc, tok, rowIndex) {
+  if (!tok || !Array.isArray(tok.rows) || !Array.isArray(tok.rowEnds) || tok.headerEnd == null) {
+    return null;
+  }
+  if (!Number.isInteger(rowIndex) || rowIndex < 1 || rowIndex > tok.rows.length) return null;
+
+  const from = rowIndex === 1 ? tok.headerEnd : tok.rowEnds[rowIndex - 2];
+  const to = tok.rowEnds[rowIndex - 1];
+  if (from == null || to == null || from < 0 || to > tableSrc.length || from >= to) return null;
+  const slice = tableSrc.slice(from, to);
+  if (!slice.startsWith('\r\n') && !slice.startsWith('\n')) return null;
+
+  const remaining = tok.rows.length - 1;
+  const focus = { r: remaining > 0 ? Math.min(rowIndex, remaining) : 0, c: 0 };
+  return { from, to, insert: '', focus };
+}
+
+/** Shared raw-line column mutation helper preserving line endings, indent, outer pipes, escapes, and code spans. */
+function mutateTableCols(tableSrc, tok, mutateCells) {
+  const cols = tok.header.length;
+  const parts = tableSrc.split(/(\r\n|\n)/);
+  const lineCount = parts.length >= 3 && parts[parts.length - 1] === ''
+    ? (parts.length - 1) / 2
+    : Math.ceil(parts.length / 2);
+  if (lineCount < 2) return null;
+
+  const headerLine = parts[0];
+  const headerTrim = headerLine.trim();
+  const indent = /^[ \t]*/.exec(headerLine)[0];
+  const hasLeadPipe = headerTrim.startsWith('|');
+  const hasTrailPipe = headerTrim.length > (hasLeadPipe ? 1 : 0)
+    && headerTrim.endsWith('|') && !isEscapedChar(headerTrim, headerTrim.length - 1);
+  const headerOpts = { hasLeadPipe, hasTrailPipe, indentLen: indent.length };
+  const rowOpts = { hasLeadPipe, hasTrailPipe, cols, indentLen: indent.length };
+
+  const parsed = [];
+  for (let i = 0; i < lineCount; i++) {
+    const line = parts[i * 2];
+    const raw = splitTableRowRaw(line, i === 0 ? headerOpts : rowOpts);
+    const cells = raw.ranges.map(([a, b]) => line.slice(a, b));
+    const pad = i === 1 ? ' --- ' : '  ';
+    while (cells.length < cols) cells.push(pad);
+    mutateCells(cells, i);
+    const lineIndent = raw.stripLead ? line.slice(0, raw.wsLo) : line.slice(0, raw.indentStart);
+    const trailWs = raw.stripTrail ? line.slice(raw.wsHi, raw.crEnd) : '';
+    parsed.push({ cells, lineIndent, trailWs });
+  }
+
+  const newHeader = parsed[0].cells;
+  let outLeadPipe = hasLeadPipe;
+  let outTrailPipe = hasTrailPipe;
+  if (newHeader.length === 1 && !outLeadPipe && !outTrailPipe) {
+    outLeadPipe = true;
+    outTrailPipe = true;
+  } else {
+    if (!outLeadPipe && newHeader.length > 0 && newHeader[0].trim() === '') outLeadPipe = true;
+    if (!outTrailPipe && newHeader.length > 0 && newHeader[newHeader.length - 1].trim() === '') outTrailPipe = true;
+  }
+
+  for (let i = 0; i < lineCount; i++) {
+    const { cells, lineIndent, trailWs } = parsed[i];
+    const safeCells = cells.map((cell, ci) => {
+      const followedByPipe = ci < cells.length - 1 || outTrailPipe;
+      return followedByPipe && /(?<!\\)(?:\\\\)*\\$/.test(cell) ? cell + ' ' : cell;
+    });
+    parts[i * 2] = lineIndent + (outLeadPipe ? '|' : '') + safeCells.join('|') + (outTrailPipe ? '|' : '') + trailWs;
+  }
+  return parts.join('');
+}
+
+/**
+ * Insert a column to the `'left'` or `'right'` of `colIndex` (`0..cols-1`).
+ * Preserves existing raw cell slices, alignments, escaped pipes, code-span pipes, indent, and EOLs.
+ */
+export function mdTableInsertCol(tableSrc, tok, colIndex, dir, activeRow = 0) {
+  if (!tok || !Array.isArray(tok.header) || !Array.isArray(tok.rows)) return null;
+  if (dir !== 'left' && dir !== 'right') return null;
+  const cols = tok.header.length;
+  if (cols < 1 || !Number.isInteger(colIndex) || colIndex < 0 || colIndex >= cols) return null;
+
+  const insertAt = dir === 'left' ? colIndex : colIndex + 1;
+  const nextSrc = mutateTableCols(tableSrc, tok, (cells, lineIdx) => {
+    cells.splice(insertAt, 0, lineIdx === 1 ? ' --- ' : '  ');
+  });
+  if (nextSrc == null) return null;
+  const r = Number.isFinite(activeRow) ? Math.max(0, Math.min(Math.trunc(activeRow), tok.rows.length)) : 0;
+  return { from: 0, to: tableSrc.length, insert: nextSrc, focus: { r, c: insertAt } };
+}
+
+/**
+ * Delete column `colIndex` (`0..cols-1`); returns `null` when only 1 column remains or out of range.
+ * Preserves remaining raw cell slices, alignments, escaped pipes, code-span pipes, indent, and EOLs.
+ */
+export function mdTableDeleteCol(tableSrc, tok, colIndex, activeRow = 0) {
+  if (!tok || !Array.isArray(tok.header) || !Array.isArray(tok.rows)) return null;
+  const cols = tok.header.length;
+  if (cols <= 1 || !Number.isInteger(colIndex) || colIndex < 0 || colIndex >= cols) return null;
+
+  const nextSrc = mutateTableCols(tableSrc, tok, (cells) => {
+    cells.splice(colIndex, 1);
+  });
+  if (nextSrc == null) return null;
+  const r = Number.isFinite(activeRow) ? Math.max(0, Math.min(Math.trunc(activeRow), tok.rows.length)) : 0;
+  return { from: 0, to: tableSrc.length, insert: nextSrc, focus: { r, c: Math.min(colIndex, cols - 2) } };
+}
+

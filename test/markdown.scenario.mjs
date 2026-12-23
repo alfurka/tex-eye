@@ -103,7 +103,7 @@ export default async function (t) {
   await t.sleep(150);
 
   const mdTableInfo = await t.page.evaluate(() => {
-    const wrap = document.querySelector('.tv-tablewrap.tv-editable');
+    const wrap = document.querySelector('.tv-tablewrap.tv-md-wrap.tv-editable');
     if (!wrap) return null;
     const ths = wrap.querySelectorAll('th[data-c]');
     const tds = wrap.querySelectorAll('td[data-c]');
@@ -113,11 +113,17 @@ export default async function (t) {
       thCount: ths.length,
       tdCount: tds.length,
       srcBtnText: srcBtn ? srcBtn.textContent.trim() : null,
+      scrollHeight: wrap.scrollHeight,
+      clientHeight: wrap.clientHeight,
     };
   });
   t.assert(
     mdTableInfo && mdTableInfo.editable && mdTableInfo.thCount === 3 && mdTableInfo.tdCount === 6 && mdTableInfo.srcBtnText === '</>',
     `Markdown table is cell-editable with th/td data-c and </> button (${JSON.stringify(mdTableInfo)})`,
+  );
+  t.assert(
+    mdTableInfo && mdTableInfo.scrollHeight <= mdTableInfo.clientHeight + 1,
+    `no spurious vertical scrollbar on .tv-tablewrap.tv-md-wrap before hover (${JSON.stringify({ sh: mdTableInfo?.scrollHeight, ch: mdTableInfo?.clientHeight })})`,
   );
 
   const clickCell = async (sel, matchText) => {
@@ -222,5 +228,174 @@ export default async function (t) {
     `clicking </> reveals raw Markdown pipe source lines (${JSON.stringify(srcView.srcLines)})`,
   );
   t.assert(srcView.hasPreview && srcView.previewRows === 3, `clicking </> shows live .tv-tablewrap.tv-preview (${JSON.stringify({ hasPreview: srcView.hasPreview, previewRows: srcView.previewRows })})`);
+
+  // Move cursor out of raw source so the Markdown table re-renders as .tv-tablewrap.tv-md-wrap.
+  await t.goto('## Summary Table', 0, 'center');
+  await t.sleep(200);
+
+  const hoverMdCell = async (sel, idx = 0) => {
+    const box = await t.page.evaluate((sel, idx) => {
+      const wrap = document.querySelector('.tv-tablewrap.tv-md-wrap');
+      if (!wrap) return null;
+      wrap.scrollIntoView({ block: 'center' });
+      const el = wrap.querySelectorAll(sel)[idx];
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }, sel, idx);
+    if (!box) throw new Error(`md table cell not found: ${sel}[${idx}]`);
+    await t.page.mouse.move(box.x, box.y);
+    await t.sleep(150);
+    return box;
+  };
+
+  const clickPillBtn = async (pillSel, act) => {
+    const box = await t.page.evaluate((pillSel, act) => {
+      const btn = document.querySelector(`.tv-tablewrap.tv-md-wrap ${pillSel} button[data-act="${act}"]`);
+      if (!btn) return null;
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, disabled: btn.disabled };
+    }, pillSel, act);
+    if (!box) throw new Error(`pill button not found: ${pillSel} [data-act="${act}"]`);
+    if (box.disabled) throw new Error(`pill button unexpectedly disabled: ${pillSel} [data-act="${act}"]`);
+    await t.page.mouse.click(box.x, box.y);
+    await t.sleep(200);
+  };
+
+  // Hover rightmost header cell -> col pill appears above it and stays clear of </> (.tv-table-tools).
+  await hoverMdCell('th[data-c]', 2);
+  const colPillGeom = await t.page.evaluate(() => {
+    const wrap = document.querySelector('.tv-tablewrap.tv-md-wrap');
+    const th = wrap?.querySelectorAll('th[data-c]')[2];
+    const pill = wrap?.querySelector('.tv-tbl-col-pill.tv-pill-show');
+    const tools = wrap?.querySelector('.tv-table-tools');
+    if (!th || !pill || !tools) return null;
+    const pr = pill.getBoundingClientRect(), thr = th.getBoundingClientRect(), tr = tools.getBoundingClientRect();
+    const overlapsTools = pr.right > tr.left && pr.left < tr.right && pr.bottom > tr.top && pr.top < tr.bottom;
+    return { above: pr.bottom <= thr.top + 2, overlapsTools, pr, thr, tr };
+  });
+  t.assert(
+    colPillGeom && colPillGeom.above && !colPillGeom.overlapsTools,
+    `col pill appears above header cell without overlapping </> (${JSON.stringify(colPillGeom)})`,
+  );
+
+  // Hover leftmost body cell -> row pill appears to the left and does NOT overlap cell text.
+  await hoverMdCell('tbody tr td:first-child', 1);
+  const rowPillGeom = await t.page.evaluate(() => {
+    const wrap = document.querySelector('.tv-tablewrap.tv-md-wrap');
+    const td = wrap?.querySelectorAll('tbody tr td:first-child')[1];
+    const pill = wrap?.querySelector('.tv-tbl-row-pill.tv-pill-show');
+    if (!td || !pill) return null;
+    const pr = pill.getBoundingClientRect(), tdr = td.getBoundingClientRect();
+    return { leftOfCell: pr.right <= tdr.left + 1, pr, tdr };
+  });
+  t.assert(
+    rowPillGeom && rowPillGeom.leftOfCell,
+    `row pill appears to the left of body cell without overlapping text (${JSON.stringify(rowPillGeom)})`,
+  );
+
+  // Focus a clean leftmost body cell so both col and row pills are visible, then capture screenshot.
+  await clickCell('td[data-c]', 'Control');
+  const bothPills = await t.page.evaluate(() => ({
+    colShown: !!document.querySelector('.tv-tablewrap.tv-md-wrap .tv-tbl-col-pill.tv-pill-show'),
+    rowShown: !!document.querySelector('.tv-tablewrap.tv-md-wrap .tv-tbl-row-pill.tv-pill-show'),
+  }));
+  t.assert(bothPills.colShown && bothPills.rowShown, `both col and row pills shown while editing body cell (${JSON.stringify(bothPills)})`);
+  await t.shot('markdown-table-pills');
+
+  // Leave unsaved text in .tv-cell-input and click +↓ directly -> unsaved edit must commit BEFORE row insert.
+  await t.page.keyboard.type('Control-Edited');
+  await clickPillBtn('.tv-tbl-row-pill', 'add-row-below');
+  const afterUnsavedRowAdd = await t.page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.tv-tablewrap.tv-md-wrap tbody tr')];
+    return {
+      rowCount: rows.length,
+      docHasEdit: window.__tv.view.state.doc.toString().includes('| Control-Edited |'),
+      row1Text: rows[1]?.cells[0]?.textContent.trim() || '',
+      openVal: document.querySelector('.tv-cell-input')?.value ?? null,
+    };
+  });
+  t.assert(
+    afterUnsavedRowAdd.rowCount === 4 && afterUnsavedRowAdd.docHasEdit && afterUnsavedRowAdd.row1Text === 'Control-Edited' && afterUnsavedRowAdd.openVal === '',
+    `clicking +↓ commits unsaved cell edit before inserting row (${JSON.stringify(afterUnsavedRowAdd)})`,
+  );
+  await t.page.keyboard.press('Escape');
+  await t.sleep(100);
+
+  // Click +→ on header col 1, type header text, commit; then click × to delete that column cleanly.
+  await hoverMdCell('th[data-c]', 1);
+  await clickPillBtn('.tv-tbl-col-pill', 'add-col-right');
+  const afterColAddOpen = await t.page.evaluate(() => ({
+    thCount: document.querySelectorAll('.tv-tablewrap.tv-md-wrap th[data-c]').length,
+    openVal: document.querySelector('.tv-cell-input')?.value ?? null,
+  }));
+  t.assert(
+    afterColAddOpen.thCount === 4 && afterColAddOpen.openVal === '',
+    `+→ inserts new column and opens new header cell (${JSON.stringify(afterColAddOpen)})`,
+  );
+  await t.page.keyboard.type('SE');
+  await t.page.keyboard.press('Enter');
+  await t.sleep(150);
+  await t.page.keyboard.press('Escape');
+  await t.sleep(100);
+  const afterColCommit = await t.page.evaluate(() => window.__tv.view.state.doc.toString());
+  t.assert(afterColCommit.includes('| Arm | Estimate | SE | p-value |'), 'typed header committed into new column');
+
+  await hoverMdCell('th[data-c]', 2);
+  await clickPillBtn('.tv-tbl-col-pill', 'del-col');
+  const afterColDel = await t.page.evaluate(() => ({
+    thCount: document.querySelectorAll('.tv-tablewrap.tv-md-wrap th[data-c]').length,
+    doc: window.__tv.view.state.doc.toString(),
+  }));
+  t.assert(
+    afterColDel.thCount === 3 && afterColDel.doc.includes('| Arm | Estimate | p-value |') && !afterColDel.doc.includes('| SE |'),
+    `× deletes column cleanly (${JSON.stringify({ thCount: afterColDel.thCount })})`,
+  );
+
+  // Delete all body rows down to header-only (0 body rows), hover header col 0 -> only +↓ enabled; click +↓ to restore a row.
+  for (let i = 0; i < 4; i++) {
+    await hoverMdCell('tbody tr td:first-child', 0);
+    await clickPillBtn('.tv-tbl-row-pill', 'del-row');
+  }
+  const zeroRows = await t.page.evaluate(() => document.querySelectorAll('.tv-tablewrap.tv-md-wrap tbody tr').length);
+  t.assert(zeroRows === 0, `deleted all body rows down to header-only table (${zeroRows})`);
+
+  await hoverMdCell('th[data-c]', 0);
+  const headerOnlyRowPill = await t.page.evaluate(() => {
+    const pill = document.querySelector('.tv-tablewrap.tv-md-wrap .tv-tbl-row-pill.tv-pill-show');
+    if (!pill) return null;
+    return {
+      aboveDisabled: !!pill.querySelector('button[data-act="add-row-above"]')?.disabled,
+      delDisabled: !!pill.querySelector('button[data-act="del-row"]')?.disabled,
+      belowDisabled: !!pill.querySelector('button[data-act="add-row-below"]')?.disabled,
+    };
+  });
+  t.assert(
+    headerOnlyRowPill && headerOnlyRowPill.aboveDisabled && headerOnlyRowPill.delDisabled && !headerOnlyRowPill.belowDisabled,
+    `header-only table shows row pill with only +↓ enabled (${JSON.stringify(headerOnlyRowPill)})`,
+  );
+  await clickPillBtn('.tv-tbl-row-pill', 'add-row-below');
+  const restoredRow = await t.page.evaluate(() => ({
+    rows: document.querySelectorAll('.tv-tablewrap.tv-md-wrap tbody tr').length,
+    openVal: document.querySelector('.tv-cell-input')?.value ?? null,
+  }));
+  t.assert(restoredRow.rows === 1 && restoredRow.openVal === '', `+↓ restores a body row on header-only table (${JSON.stringify(restoredRow)})`);
+  await t.page.keyboard.press('Escape');
+  await t.sleep(100);
+
+  // Delete columns down to 1 column -> verify col × becomes disabled.
+  for (let i = 0; i < 2; i++) {
+    await hoverMdCell('th[data-c]', 0);
+    await clickPillBtn('.tv-tbl-col-pill', 'del-col');
+  }
+  await hoverMdCell('th[data-c]', 0);
+  const oneColState = await t.page.evaluate(() => ({
+    thCount: document.querySelectorAll('.tv-tablewrap.tv-md-wrap th[data-c]').length,
+    delDisabled: !!document.querySelector('.tv-tablewrap.tv-md-wrap .tv-tbl-col-pill.tv-pill-show button[data-act="del-col"]')?.disabled,
+  }));
+  t.assert(
+    oneColState.thCount === 1 && oneColState.delDisabled,
+    `col × becomes disabled when 1 column remains (${JSON.stringify(oneColState)})`,
+  );
 }
 

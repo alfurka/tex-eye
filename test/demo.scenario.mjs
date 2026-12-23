@@ -115,7 +115,7 @@ export default async function (t) {
 
   // Overflowing horizontal scrollbars: wide display equation & wide editable table.
   const wideEqTerms = Array.from({ length: 40 }, (_, i) => `a_{${i + 1}}`).join(' + ');
-  const wideEq = `\n\\begin{equation}\n${wideEqTerms} = 0\n\\end{equation}\n`;
+  const wideEq = `\nPlain prose beside wide equation for selection checks.\n\\begin{equation}\n${wideEqTerms} = 0\n\\end{equation}\n`;
   await page.evaluate((eq) => {
     const v = window.__tv.view;
     const txt = v.state.doc.toString();
@@ -188,6 +188,40 @@ export default async function (t) {
     `scrollbar-bottom mousedown+scroll on .tv-display keeps formula rendered without opening source (${JSON.stringify(afterDrag)})`,
   );
 
+  // Simulate Chromium native scrollbar drag (mousedown + scroll with NO DOM mouseup): moving mouse
+  // and clicking normal prose must still fire selectionchange and move the editor cursor (guardSelection must not leak).
+  eqBox = await findWideEq();
+  const proseTarget = await page.evaluate((bx, by) => {
+    const el = window.__wideEqEl;
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: bx, clientY: by }));
+    el.scrollLeft += 30;
+    window.__selChangeCount = 0;
+    window.__onSelCheck = () => { window.__selChangeCount++; };
+    document.addEventListener('selectionchange', window.__onSelCheck);
+    const line = [...document.querySelectorAll('.cm-line')].find((n) => n.textContent.includes('Plain prose beside wide equation'));
+    if (!line) return null;
+    const r = line.getBoundingClientRect();
+    return { x: r.left + 40, y: r.top + r.height / 2 };
+  }, eqBox.left + 40, eqBox.bottom - 3);
+  t.assert(!!proseTarget, 'prose line beside wide equation is visible');
+  await page.mouse.move(proseTarget.x, proseTarget.y, { steps: 3 });
+  await page.mouse.click(proseTarget.x, proseTarget.y);
+  await t.sleep(150);
+  const afterProseClick = await page.evaluate(() => {
+    document.removeEventListener('selectionchange', window.__onSelCheck);
+    const v = window.__tv.view;
+    const lineText = v.state.doc.lineAt(v.state.selection.main.head).text;
+    return {
+      selChanges: window.__selChangeCount,
+      inProse: lineText.includes('Plain prose beside wide equation'),
+      lineText,
+    };
+  });
+  t.assert(
+    afterProseClick.selChanges > 0 && afterProseClick.inProse,
+    `after scrollbar mousedown+scroll without mouseup, moving/clicking prose fires selectionchange and places cursor (${JSON.stringify(afterProseClick)})`,
+  );
+
   // Single-clicking the bottom scrollbar strip without scrolling (e.g. Windows 11 Fluent / macOS overlay
   // scrollbar thumb or arrow click) must NOT open raw source.
   eqBox = await findWideEq();
@@ -202,15 +236,27 @@ export default async function (t) {
     `clicking bottom scrollbar strip without scrolling keeps formula rendered (${JSON.stringify(afterBarClick)})`,
   );
 
-  // (b) Ordinary click on formula body (without scrolling) opens raw source + .tv-display.tv-preview,
-  // and typing updates .tv-display.tv-preview in place via updateDOM while preserving scrollLeft.
+  // (b) Ordinary click on formula body opens raw source + .tv-display.tv-preview EVEN WHEN
+  // prose text elsewhere in the editor has a non-collapsed DOM selection; typing updates
+  // .tv-display.tv-preview in place via updateDOM while preserving scrollLeft.
   eqBox = await findWideEq();
   const bodyClickY = await page.evaluate(() => {
     const kd = window.__wideEqEl?.querySelector('.katex-display');
     const r = (kd || window.__wideEqEl).getBoundingClientRect();
     return r.top + r.height / 2;
   });
-  await page.evaluate(() => { window.getSelection()?.removeAllRanges(); });
+  const proseSelected = await page.evaluate(() => {
+    const line = [...document.querySelectorAll('.cm-line')].find((n) => n.textContent.includes('Plain prose beside wide equation'));
+    if (!line || !line.firstChild) return false;
+    const range = document.createRange();
+    range.setStart(line.firstChild, 0);
+    range.setEnd(line.firstChild, Math.min(11, line.firstChild.textContent.length));
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return !sel.isCollapsed && sel.toString().length > 0;
+  });
+  t.assert(proseSelected, 'non-collapsed selection created in prose before clicking overflowing display math');
   await page.mouse.click(eqBox.left + eqBox.width / 2, bodyClickY);
   await t.sleep(200);
   const openedPreview = await page.evaluate(() => {
@@ -224,7 +270,7 @@ export default async function (t) {
   });
   t.assert(
     openedPreview.hasSrc && openedPreview.hasPreview && openedPreview.overflows,
-    `ordinary click on overflowing .tv-display opens raw source and overflowing .tv-display.tv-preview (${JSON.stringify(openedPreview)})`,
+    `clicking overflowing .tv-display with non-collapsed prose selection still opens raw source and preview (${JSON.stringify(openedPreview)})`,
   );
 
   // Position cursor inside the equation, scroll the preview horizontally, then type to verify in-place updateDOM.

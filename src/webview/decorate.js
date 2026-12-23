@@ -6,7 +6,10 @@ import { scan, number, softBreaks, LIST_ENVS, HIDE, HIDE_RAW, FLOATS, SUBFLOATS 
 import { renderMath, texToHtml, tabularHtml, titleHtml, inputHtml, referencesHtml, macroHtml, wrapParts, setMacros, esc, withGlue, isMathError, colorAttrs, renderGen } from './render.js';
 import { TikzWidget, tikzRefresh } from './tikz.js';
 import { FigureWidget } from './figures.js';
-import { scanMarkdown, mdTableHtml, mdInlineToHtml } from './markdown.js';
+import {
+  scanMarkdown, mdTableHtml, mdInlineToHtml,
+  mdTableInsertRow, mdTableDeleteRow, mdTableInsertCol, mdTableDeleteCol,
+} from './markdown.js';
 
 // ------------------------------------------------------------------ state
 
@@ -265,6 +268,7 @@ function rememberHeight(key, el) {
 }
 
 function ignoreScrollableEvent(e, fallbackEl = null) {
+  if (e.type === 'contextmenu') return false;
   if (e.type === 'mousedown' && (e.button !== 0 || e.shiftKey)) return false;
   const raw = e.type === 'selectionchange'
     ? (typeof document !== 'undefined' && document.getSelection ? document.getSelection()?.anchorNode : null)
@@ -279,40 +283,51 @@ function ignoreScrollableEvent(e, fallbackEl = null) {
 // still opening raw source on an ordinary click on the rendered formula itself.
 function attachScrollReveal(el, view) {
   let down = false, startScroll = 0, scrolled = false, downX = 0, downY = 0;
-  let releaseGuard = null;
+  let releaseGuard = null, bumpGuard = null;
 
   const isScrollbarHit = (e) => {
-    if (e.target === el) return true;
     const rect = el.getBoundingClientRect();
     const sy = view.scaleY || 1;
     if (e.clientY - rect.top - (el.clientTop || 0) * sy >= el.clientHeight * sy) return true;
     const kd = el.querySelector('.katex-display');
     if (kd && e.clientY > kd.getBoundingClientRect().bottom + 2) return true;
+    if (e.target === el && e.clientY >= rect.bottom - 18 * sy) return true;
     return false;
   };
 
   const guardSelection = () => {
     if (releaseGuard) releaseGuard();
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
-    const stopSel = (ev) => { ev.stopImmediatePropagation(); };
     let timer = null;
     const clear = () => {
       if (timer != null) { clearTimeout(timer); timer = null; }
       document.removeEventListener('selectionchange', stopSel, true);
       window.removeEventListener('mouseup', onEnd, true);
+      window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('blur', clear);
-      if (releaseGuard === clear) releaseGuard = null;
+      if (releaseGuard === clear) { releaseGuard = null; bumpGuard = null; }
     };
-    const onEnd = () => {
+    const arm = (ms) => {
       if (timer != null) clearTimeout(timer);
-      timer = setTimeout(clear, 0);
+      timer = setTimeout(clear, ms);
     };
+    const stopSel = (ev) => {
+      if (!el.isConnected) { clear(); return; }
+      ev.stopImmediatePropagation();
+    };
+    const onEnd = () => arm(0);
+    // Native scrollbar drags in Chromium do not fire DOM mouseup; clear as soon as buttons === 0 or idle.
+    const onMove = (ev) => { if (ev.buttons === 0) clear(); };
     document.addEventListener('selectionchange', stopSel, true);
     window.addEventListener('mouseup', onEnd, true);
+    window.addEventListener('pointermove', onMove, true);
     window.addEventListener('blur', clear);
     releaseGuard = clear;
+    bumpGuard = () => arm(200);
+    arm(400);
   };
 
+  el._cleanupScroll = () => { if (releaseGuard) releaseGuard(); };
   el.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.shiftKey || el.scrollWidth <= el.clientWidth) { down = false; return; }
     e.stopPropagation();
@@ -327,15 +342,16 @@ function attachScrollReveal(el, view) {
     downX = e.clientX;
     downY = e.clientY;
   });
-  el.addEventListener('scroll', () => { scrolled = true; }, { passive: true });
+  el.addEventListener('scroll', () => {
+    scrolled = true;
+    if (bumpGuard) bumpGuard();
+  }, { passive: true });
   el.addEventListener('click', (e) => {
     const wasDown = down;
     down = false;
     if (!wasDown || !el.isConnected || el.scrollWidth <= el.clientWidth) return;
     if (scrolled || el.scrollLeft !== startScroll || isScrollbarHit(e)) return;
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-    const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
-    if (sel && !sel.isCollapsed) return;
     if (releaseGuard) releaseGuard();
     let pos;
     try { pos = view.posAtDOM(el); } catch { return; }
@@ -355,11 +371,13 @@ export class MathWidget extends WidgetType {
     this.dom = null;
   }
   eq(o) {
-    return o instanceof MathWidget &&
+    const same = o instanceof MathWidget &&
       o.tex === this.tex && o.display === this.display && o.gen === this.gen &&
       o.cls === this.cls && o.tag === this.tag &&
       o.before === this.before && o.after === this.after &&
       sameRecord(o.attrs, this.attrs);
+    if (same && this.dom && !o.dom) o.dom = this.dom;
+    return same;
   }
   toDOM(view) {
     const el = document.createElement(this.tag);
@@ -374,6 +392,9 @@ export class MathWidget extends WidgetType {
     }
     if (this.heightKey) rememberHeight(this.heightKey, el);
     return el;
+  }
+  destroy(dom) {
+    if (dom && dom._cleanupScroll) dom._cleanupScroll();
   }
   get estimatedHeight() {
     if (this.heightKey) {
@@ -394,7 +415,9 @@ class HtmlWidget extends WidgetType {
     this.dom = null;
   }
   eq(o) {
-    return o instanceof HtmlWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
+    const same = o instanceof HtmlWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
+    if (same && this.dom && !o.dom) o.dom = this.dom;
+    return same;
   }
   toDOM(view) {
     const el = document.createElement(this.tag);
@@ -421,6 +444,9 @@ class HtmlWidget extends WidgetType {
     }
     this.dom = dom;
     return true;
+  }
+  destroy(dom) {
+    if (dom && dom._cleanupScroll) dom._cleanupScroll();
   }
   get estimatedHeight() { return this.est; }
   ignoreEvent(e) {
@@ -664,6 +690,7 @@ export function editCell(view, wrap, td) {
   td.classList.add('tv-cell-editing');
   td.replaceChildren(inp);
   fit();
+  if (wrap._syncPills) wrap._syncPills(r, c);
   let done = false;
   const close = (commit, then) => {
     if (done) return;
@@ -671,6 +698,7 @@ export function editCell(view, wrap, td) {
     const value = inp.value;
     td.classList.remove('tv-cell-editing');
     td.innerHTML = shown;
+    if (wrap._hidePills) wrap._hidePills();
     if (commit) commitCell(view, wrap, td, value, then, source);
     else if (then) {
       const td2 = cellAt(wrap, then.ti, then.r, then.c);
@@ -686,7 +714,10 @@ export function editCell(view, wrap, td) {
     else if (cc < 0) { rr--; cc = rr >= 0 ? table.rows[rr].cells.length - 1 : 0; }
     return rr >= 0 && rr < rowCount ? { ti, r: rr, c: cc } : null;
   };
-  inp.addEventListener('input', fit);
+  inp.addEventListener('input', () => {
+    fit();
+    if (wrap._syncPills) wrap._syncPills(r, c);
+  });
   inp.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     const leave = (commit, then) => { e.preventDefault(); close(commit, then); if (!then) view.focus(); };
@@ -722,13 +753,14 @@ export function editCell(view, wrap, td) {
 
 /** A rendered table whose cells can be edited where they are. */
 export class TableWidget extends WidgetType {
-  constructor(html, cls, tag = 'div', est = -1, attrs = null, heightKey = null) {
+  constructor(html, cls, tag = 'div', est = -1, attrs = null, heightKey = null, md = false) {
     super();
     this.html = html; this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
+    this.md = !!md;
     this.heightKey = tag === 'div' ? (heightKey || `T|${cls}|${attrs && attrs.style || ''}|${html.length}|${shortHash(html)}`) : null;
   }
   eq(o) {
-    return o instanceof TableWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
+    return o instanceof TableWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && o.md === this.md && sameRecord(o.attrs, this.attrs);
   }
   toDOM(view) {
     const el = document.createElement(this.tag);
@@ -741,10 +773,213 @@ export class TableWidget extends WidgetType {
       tools.innerHTML = '<button type="button" data-act="source" title="Edit the source of this table">&lt;/&gt;</button>';
       el.appendChild(tools);
     }
+    let colPill = null, rowPill = null;
+    if (this.md && this.tag === 'div') {
+      colPill = document.createElement('div');
+      colPill.className = 'tv-tbl-pill tv-tbl-col-pill';
+      colPill.innerHTML =
+        '<button type="button" data-act="add-col-left" title="Insert column left">+←</button>' +
+        '<button type="button" data-act="del-col" title="Delete column">×</button>' +
+        '<button type="button" data-act="add-col-right" title="Insert column right">+→</button>';
+      rowPill = document.createElement('div');
+      rowPill.className = 'tv-tbl-pill tv-tbl-row-pill';
+      rowPill.innerHTML =
+        '<button type="button" data-act="add-row-above" title="Insert row above">+↑</button>' +
+        '<button type="button" data-act="del-row" title="Delete row">×</button>' +
+        '<button type="button" data-act="add-row-below" title="Insert row below">+↓</button>';
+      el.appendChild(colPill);
+      el.appendChild(rowPill);
+      const delColBtn = colPill.querySelector('[data-act="del-col"]');
+      const addRowAboveBtn = rowPill.querySelector('[data-act="add-row-above"]');
+      const delRowBtn = rowPill.querySelector('[data-act="del-row"]');
+      const toolsEl = el.querySelector('.tv-table-tools');
+      const table = el.querySelector('table.tv-table');
+      let hideTimer = null;
+      let overZone = null; // null | 'colPill' | 'rowPill' | 'th' | 'td0'
+      let shownCol = -1, shownRow = -1;
+      const cancelHide = () => { if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; } };
+      const hideCol = () => { shownCol = -1; colPill.classList.remove('tv-pill-show'); };
+      const hideRow = () => { shownRow = -1; rowPill.classList.remove('tv-pill-show'); };
+      const hidePills = () => { cancelHide(); hideCol(); hideRow(); };
+      const scheduleHide = () => {
+        if (hideTimer != null) return;
+        hideTimer = setTimeout(() => {
+          hideTimer = null;
+          if (!el.isConnected) return;
+          if (!el.querySelector('.tv-cell-input')) hidePills();
+        }, 140);
+      };
+      const activeCell = () => {
+        const inp = el.querySelector('.tv-cell-input');
+        const cell = inp && inp.closest('td, th');
+        if (!cell || !el.contains(cell) || !cell.parentElement) return null;
+        return { r: cell.parentElement.rowIndex, c: cell.cellIndex };
+      };
+      const showCol = (c, force = false) => {
+        const th = table && table.rows[0] && table.rows[0].cells[c];
+        if (!th) return;
+        if (!force && shownCol === c && colPill.classList.contains('tv-pill-show')) return;
+        shownCol = c;
+        if (delColBtn) delColBtn.disabled = table.rows[0].cells.length <= 1;
+        colPill.dataset.c = String(c);
+        colPill.classList.add('tv-pill-show');
+        const sx = view.scaleX || 1, sy = view.scaleY || 1;
+        const er = el.getBoundingClientRect();
+        const cr = th.getBoundingClientRect();
+        const cellLeft = (cr.left - er.left) / sx + el.scrollLeft;
+        const cellTop = (cr.top - er.top) / sy + el.scrollTop;
+        const cellW = cr.width / sx;
+        const pw = colPill.offsetWidth || 64;
+        const ph = colPill.offsetHeight || 20;
+        const toolsLeft = toolsEl && el.scrollWidth <= el.clientWidth ? toolsEl.offsetLeft - 4 : el.scrollWidth - 2;
+        const maxLeft = Math.max(2, Math.min(el.scrollWidth - pw - 2, toolsLeft - pw));
+        const left = Math.max(2, Math.min(maxLeft, cellLeft + cellW / 2 - pw / 2));
+        const top = Math.max(2, cellTop - ph - 3);
+        colPill.style.left = left + 'px';
+        colPill.style.top = top + 'px';
+      };
+      const showRow = (r, force = false) => {
+        const headerOnly = !!(table && table.rows.length === 1);
+        if (r < 1 && !(headerOnly && r === 0)) { hideRow(); return; }
+        const td = table && table.rows[r] && table.rows[r].cells[0];
+        if (!td) return;
+        if (!force && shownRow === r && rowPill.classList.contains('tv-pill-show')) return;
+        shownRow = r;
+        const isHeader = r === 0;
+        if (addRowAboveBtn) addRowAboveBtn.disabled = isHeader;
+        if (delRowBtn) delRowBtn.disabled = isHeader;
+        rowPill.dataset.r = String(r);
+        rowPill.classList.add('tv-pill-show');
+        const sx = view.scaleX || 1, sy = view.scaleY || 1;
+        const er = el.getBoundingClientRect();
+        const cr = td.getBoundingClientRect();
+        const cellLeft = (cr.left - er.left) / sx + el.scrollLeft;
+        const cellTop = (cr.top - er.top) / sy + el.scrollTop;
+        const cellH = cr.height / sy;
+        const pw = rowPill.offsetWidth || 64;
+        const ph = rowPill.offsetHeight || 20;
+        const left = Math.max(2, cellLeft - pw - 4);
+        const top = Math.max(2, cellTop + cellH / 2 - ph / 2);
+        rowPill.style.left = left + 'px';
+        rowPill.style.top = top + 'px';
+      };
+      const syncToActiveCell = (force = false) => {
+        const act = activeCell();
+        if (!act) return false;
+        cancelHide();
+        showCol(act.c, force);
+        if (act.r >= 1 || (table && table.rows.length === 1)) showRow(act.r, force);
+        else hideRow();
+        return true;
+      };
+      el._hidePills = () => {
+        if (overZone === 'colPill' || overZone === 'th') { hideRow(); return; }
+        if (overZone === 'rowPill' || overZone === 'td0') { hideCol(); return; }
+        scheduleHide();
+      };
+      el._syncPills = (r, c) => {
+        if (r == null || c == null) { el._hidePills(); return; }
+        cancelHide();
+        showCol(c, true);
+        if (r >= 1 || (table && table.rows.length === 1)) showRow(r, true);
+        else hideRow();
+      };
+      const onHover = (e) => {
+        const t = e.target instanceof Element ? e.target : null;
+        if (!t) return;
+        if (colPill.contains(t)) {
+          overZone = 'colPill';
+          cancelHide();
+          return;
+        }
+        if (rowPill.contains(t)) {
+          overZone = 'rowPill';
+          cancelHide();
+          return;
+        }
+        const th = t.closest('th');
+        if (th && el.contains(th) && th.parentElement && th.parentElement.rowIndex === 0) {
+          overZone = 'th';
+          cancelHide();
+          showCol(th.cellIndex);
+          if (table && table.rows.length === 1 && th.cellIndex === 0) showRow(0);
+          else {
+            const act = activeCell();
+            if (!act || act.r < 1) hideRow();
+          }
+          return;
+        }
+        const td = t.closest('td');
+        if (td && el.contains(td) && td.cellIndex === 0 && td.parentElement && td.parentElement.rowIndex >= 1) {
+          overZone = 'td0';
+          cancelHide();
+          showRow(td.parentElement.rowIndex);
+          if (!activeCell()) hideCol();
+          return;
+        }
+        overZone = null;
+        if (syncToActiveCell()) return;
+        scheduleHide();
+      };
+      el.addEventListener('mousemove', onHover);
+      el.addEventListener('mouseover', onHover);
+      el.addEventListener('mouseleave', () => {
+        overZone = null;
+        if (!syncToActiveCell()) scheduleHide();
+      });
+    }
     el.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || (e.target instanceof Element && e.target.closest('.tv-cell-input'))) return;
       const target = e.target instanceof Element ? e.target : null;
       if (!target) return;
+      if (this.md && this.tag === 'div' && target.closest('.tv-tbl-pill')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const pillBtn = target.closest('.tv-tbl-pill button[data-act]');
+        if (!pillBtn || !el.contains(pillBtn) || pillBtn.disabled) return;
+        const act = pillBtn.dataset.act;
+        const targetCol = colPill && colPill.dataset.c != null ? Number(colPill.dataset.c) : NaN;
+        const targetRow = rowPill && rowPill.dataset.r != null ? Number(rowPill.dataset.r) : NaN;
+        const open = view.dom.querySelector('.tv-cell-input');
+        const wasEditing = !!(open && el.contains(open));
+        const openCell = wasEditing ? open.closest('td, th') : null;
+        const activeRow = openCell && openCell.parentElement ? openCell.parentElement.rowIndex : 0;
+        const prevPos = el.isConnected ? view.posAtDOM(el) : null;
+        const openPos = open && open.isConnected ? view.posAtDOM(open) : Infinity;
+        const len0 = view.state.doc.length;
+        if (open) open.blur();                         // commits; may redraw this table or shift positions
+        const shifted = prevPos != null ? (openPos < prevPos ? prevPos + (view.state.doc.length - len0) : prevPos) : null;
+        const wrap = el.isConnected ? el : (shifted != null ? findTableWrap(view, { pos: shifted }) : null);
+        const origin = tableOrigin(view, wrap);
+        if (!origin) { if (open) view.focus(); return; }
+        const tok = view.state.field(parseField).sc.tokens.find((t) => t.type === 'md-table' && t.from === origin.base);
+        if (!tok) { if (open) view.focus(); return; }
+        const tableSrc = view.state.doc.sliceString(tok.from, tok.to);
+        let res = null;
+        switch (act) {
+          case 'add-col-left': res = mdTableInsertCol(tableSrc, tok, targetCol, 'left', activeRow); break;
+          case 'add-col-right': res = mdTableInsertCol(tableSrc, tok, targetCol, 'right', activeRow); break;
+          case 'del-col': res = mdTableDeleteCol(tableSrc, tok, targetCol, activeRow); break;
+          case 'add-row-above': res = mdTableInsertRow(tableSrc, tok, targetRow, 'above'); break;
+          case 'add-row-below': res = mdTableInsertRow(tableSrc, tok, targetRow, 'below'); break;
+          case 'del-row': res = mdTableDeleteRow(tableSrc, tok, targetRow); break;
+        }
+        if (res) {
+          applyTableEdit(view, origin, res.from, res.to, res.insert);
+          if (act.startsWith('add-') || wasEditing) {
+            requestAnimationFrame(() => {
+              const td2 = res.focus ? cellAt(findTableWrap(view, origin), 0, res.focus.r, res.focus.c) : null;
+              if (td2) editCell(view, td2.closest('.tv-tablewrap'), td2);
+              else view.focus();
+            });
+          } else {
+            view.focus();
+          }
+        } else if (open) {
+          view.focus();
+        }
+        return;
+      }
       const wantsSource = !!(target.closest('[data-act="source"]') || e.metaKey || e.ctrlKey);
       const td = wantsSource ? null : target.closest('td[data-c], th[data-c]');
       const where = td && el.contains(td)
@@ -1496,7 +1731,7 @@ function build(state, prevGood = null) {
         const html = cachedTable('md:' + doc.sliceString(t.from, t.to), () => mdTableHtml(t));
         const est = 36 + (t.rows.length + 1) * 28;
         if (!touch(t.from, t.to)) {
-          widget(t.from, t.to, new TableWidget(html, 'tv-tablewrap', 'div', est), true);
+          widget(t.from, t.to, new TableWidget(html, 'tv-tablewrap tv-md-wrap', 'div', est, null, null, true), true);
         } else {
           eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line'));
           rep(t.to, t.to, Decoration.widget({ widget: new HtmlWidget(html, 'tv-tablewrap tv-preview', 'div', est), block: true, side: 1 }));

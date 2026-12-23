@@ -92,19 +92,32 @@ test('decoField uses lazy MathWidget without pre-rendering HTML and supports che
   assert.equal(displayW.display, true);
   assert.equal(displayW.tag, 'div');
 
-  // Identical keys compare equal via primitive fields.
+  // Identical keys compare equal via primitive fields and propagate dom to the new instance.
   const st2 = EditorState.create({ doc, extensions: EXTS });
   const maths2 = widgetsOf(st2).map((x) => x.widget).filter((w) => w instanceof MathWidget);
+  const fakeDom = { tagName: 'DIV' };
+  displayW.dom = fakeDom;
+  assert.equal(maths2[1].dom, null);
   assert.ok(inlineW.eq(maths2[0]), 'inline MathWidget eq() returns true for identical keys');
   assert.ok(displayW.eq(maths2[1]), 'display MathWidget eq() returns true for identical keys');
+  assert.equal(maths2[1].dom, fakeDom, 'MathWidget.eq() propagates dom to equal replacement widget');
   assert.ok(!inlineW.eq(displayW), 'inline and display MathWidget are not equal');
 
+  // MathWidget.destroy(dom) invokes dom._cleanupScroll() when present and ignores missing cleanup safely.
+  let cleaned = 0;
+  displayW.destroy({ _cleanupScroll: () => { cleaned++; } });
+  displayW.destroy({});
+  displayW.destroy(null);
+  assert.equal(cleaned, 1, 'MathWidget.destroy(dom) invokes dom._cleanupScroll()');
+
   // Overflowing display math ignores primary mousedown so horizontal scrollbars can be dragged;
-  // non-overflowing display math and inline math return false.
+  // contextmenu, non-primary/shift mousedown, non-overflowing display math, and inline math return false.
   const wideEl = { scrollWidth: 800, clientWidth: 400, closest: () => wideEl };
   const narrowEl = { scrollWidth: 300, clientWidth: 400, closest: () => narrowEl };
   assert.equal(displayW.ignoreEvent({ type: 'mousedown', button: 0, target: wideEl }), true);
   assert.equal(displayW.ignoreEvent({ type: 'mousedown', button: 2, target: wideEl }), false);
+  assert.equal(displayW.ignoreEvent({ type: 'mousedown', button: 0, shiftKey: true, target: wideEl }), false);
+  assert.equal(displayW.ignoreEvent({ type: 'contextmenu', target: wideEl }), false);
   assert.equal(displayW.ignoreEvent({ type: 'mousedown', button: 0, target: narrowEl }), false);
   assert.equal(inlineW.ignoreEvent({ type: 'mousedown', button: 0, target: wideEl }), false);
 
@@ -171,6 +184,8 @@ test('tableCache keeps ref-free tables cached when adding sections/labels, while
 
   const tables1 = widgetsOf(st).map((x) => x.widget).filter((w) => w instanceof TableWidget);
   assert.equal(tables1.length, 2);
+  assert.equal(tables1[0].md, false, 'LaTeX TableWidget has md === false');
+  assert.ok(!tables1[0].cls.includes('tv-md-wrap'), 'LaTeX TableWidget does not have tv-md-wrap');
   assert.ok(tables1[1].html.includes('>1<') || tables1[1].html.includes('1'), 'ref table resolves to section 1');
   const s1 = _perfCounters.tableStaticBuild;
   const r1 = _perfCounters.tableRefBuild;
@@ -205,6 +220,13 @@ test('md-table creates TableWidget when unfocused, tv-preview when focused, and 
   const unfocusedWidgets = widgetsOf(st).filter((x) => x.widget instanceof TableWidget);
   assert.equal(unfocusedWidgets.length, 1, 'unfocused md-table renders as TableWidget');
   assert.equal(unfocusedWidgets[0].from, tableFrom);
+  assert.equal(unfocusedWidgets[0].widget.md, true, 'Markdown TableWidget has md === true');
+  assert.ok(unfocusedWidgets[0].widget.cls.includes('tv-md-wrap'), 'Markdown TableWidget has tv-md-wrap class');
+  assert.equal(
+    unfocusedWidgets[0].widget.eq(new TableWidget(unfocusedWidgets[0].widget.html, unfocusedWidgets[0].widget.cls, 'div', -1, null, null, false)),
+    false,
+    'TableWidget.eq() compares md flag',
+  );
 
   // Focusing inside the table reveals source and shows a tv-preview HtmlWidget.
   const focusedSt = st.update({ effects: setFocus.of(true), selection: { anchor: tableFrom + 2 } }).state;
