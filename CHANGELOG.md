@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.4
+
+- **Markdown table row & column controls (hover/focus pills)**: hovering a header cell or editing a
+  cell shows a compact `[+← | × | +→]` column pill above the column; hovering a leftmost body cell
+  or editing a body cell shows a compact `[+↑ | × | +↓]` row pill beside the row (plus `+↓`
+  recovery when all body rows are deleted). Commits any open cell edit before structural changes,
+  uses single-transaction atomic edits (1-step undo), and preserves column alignments, escaped
+  pipes, inline code spans, trailing backslashes, indentation, and outer-pipe style. LaTeX
+  `tabular` tables remain unchanged.
+- **Overflowing display-math scrollbar fix (Windows 11 / zoomed views)**: hardened scrollbar click
+  and drag handling on wide `.tv-display` equations so clicking or dragging Windows 11 Fluent
+  overlay scrollbars or zoomed scrollbars scrolls cleanly without opening raw source, while
+  ordinary clicks on the equation still open source (even with an active prose selection) and
+  subsequent clicks in prose work immediately after a scrollbar drag.
+
 ## 0.9.3
 
 - **Cell-editable Markdown tables + `</>` source toggle**: Markdown GFM pipe tables now use the
