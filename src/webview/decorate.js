@@ -173,13 +173,21 @@ function makeCtx(sc, num, ext) {
     },
     refText: (t) => ctx.refInfo(t).text,
     citeInfo(t) {
+      syncBibCaches(ext, sc);
       let missing = false;
       const base = t.name.replace(/^C/, 'c').replace(/^(P|T)/, (c) => c.toLowerCase());
       const paren = base === 'citep' || base === 'parencite' || base === 'autocite' || base === 'citeyearpar';
       const items = t.keys.map((k) => {
         const b = bibInfo(k);
         if (!b) { missing = true; return esc(k); }
-        const a = texToHtml(b.a, { meta: sc.meta }), y = esc(b.y);
+        let a = bibAuthorCache.get(b.a);
+        if (a === undefined) {
+          _perfCounters.bibAuthorRender++;
+          a = texToHtml(b.a, { meta: sc.meta });
+          if (bibAuthorCache.size >= 2000) bibAuthorCache.clear();
+          bibAuthorCache.set(b.a, a);
+        }
+        const y = esc(b.y);
         switch (base) {
           case 'citet': case 'cite': case 'textcite':
             return `${a} (${y}${t.post && t.keys.length === 1 ? ', ' + texToHtml(t.post, { meta: sc.meta }) : ''})`;
@@ -212,8 +220,134 @@ function makeCtx(sc, num, ext) {
   return ctx;
 }
 const refsCache = { sig: null, html: null };
+const bibTipCache = new Map();
+const bibAuthorCache = new Map();
+let bibTipSig = null;       // signature of state the cached .bib tooltips & authors were drawn with
+export const _perfCounters = { tableStaticBuild: 0, tableRefBuild: 0, bibAuthorRender: 0 };
+
+function syncBibCaches(ext, sc) {
+  const sig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}`;
+  if (bibTipSig !== sig) {
+    bibTipSig = sig;
+    bibTipCache.clear();
+    bibAuthorCache.clear();
+  }
+}
 
 // ------------------------------------------------------------------ widgets
+
+const blockHeights = new Map();
+const BLOCK_HEIGHTS_MAX = 200;
+
+function shortHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+export function clearMeasuredHeights() {
+  blockHeights.clear();
+}
+
+function rememberHeight(key, el) {
+  if (!key || typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(() => {
+    if (!el.isConnected) return;
+    const h = el.offsetHeight;
+    if (h > 0) {
+      if (blockHeights.size >= BLOCK_HEIGHTS_MAX && !blockHeights.has(key)) {
+        blockHeights.delete(blockHeights.keys().next().value);
+      }
+      blockHeights.delete(key);
+      blockHeights.set(key, h);
+    }
+  });
+}
+
+function ignoreScrollableMouseDown(e) {
+  if (e.type === 'mousedown' && e.button === 0 && !e.shiftKey) {
+    const t = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target;
+    const el = t && typeof t.closest === 'function' ? t.closest('.tv-display, .tv-tablewrap') : null;
+    if (el && el.scrollWidth > el.clientWidth) return true;
+  }
+  if (e.type === 'selectionchange') {
+    const sel = typeof document !== 'undefined' && document.getSelection ? document.getSelection() : null;
+    const n = sel && sel.anchorNode;
+    const t = n && n.nodeType === 3 ? n.parentElement : n;
+    const el = t && typeof t.closest === 'function' ? t.closest('.tv-display, .tv-tablewrap') : null;
+    if (el && el.scrollWidth > el.clientWidth) return true;
+  }
+  return false;
+}
+
+// Allows dragging horizontal scrollbars on overflowing display math / table containers across
+// classic (Win/Linux) and overlay (macOS) scrollbars while still opening source on an ordinary click.
+function attachScrollReveal(el, view) {
+  let down = false, startScroll = 0, scrolled = false, downX = 0, downY = 0;
+  el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.shiftKey || el.scrollWidth <= el.clientWidth) { down = false; return; }
+    down = true;
+    startScroll = el.scrollLeft;
+    scrolled = false;
+    downX = e.clientX;
+    downY = e.clientY;
+  });
+  el.addEventListener('scroll', () => { scrolled = true; }, { passive: true });
+  el.addEventListener('click', (e) => {
+    const wasDown = down;
+    down = false;
+    if (!wasDown || !el.isConnected || el.scrollWidth <= el.clientWidth) return;
+    if (scrolled || el.scrollLeft !== startScroll) return;
+    const rect = el.getBoundingClientRect();
+    if (e.clientY - rect.top - (el.clientTop || 0) >= el.clientHeight) return;
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+    const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) return;
+    let pos;
+    try { pos = view.posAtDOM(el); } catch { return; }
+    if (pos == null) return;
+    view.dispatch({ selection: { anchor: Math.min(pos + 1, view.state.doc.length) } });
+    view.focus();
+  });
+}
+
+export class MathWidget extends WidgetType {
+  constructor(tex, display, gen, cls, tag = 'span', est = -1, attrs = null, before = '', after = '') {
+    super();
+    this.tex = tex; this.display = display; this.gen = gen;
+    this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
+    this.before = before; this.after = after;
+    this.heightKey = tag === 'div' ? `M|${display}|${tex}|${gen}` : null;
+  }
+  eq(o) {
+    return o instanceof MathWidget &&
+      o.tex === this.tex && o.display === this.display && o.gen === this.gen &&
+      o.cls === this.cls && o.tag === this.tag &&
+      o.before === this.before && o.after === this.after &&
+      sameRecord(o.attrs, this.attrs);
+  }
+  toDOM(view) {
+    const el = document.createElement(this.tag);
+    el.className = this.cls;
+    let html = renderMath(this.tex, this.display);
+    if (!this.display) html = withGlue(html, this.before, this.after);
+    el.innerHTML = html;
+    if (this.attrs) for (const k in this.attrs) el.setAttribute(k, this.attrs[k]);
+    if (this.display) attachScrollReveal(el, view);
+    if (this.heightKey) rememberHeight(this.heightKey, el);
+    return el;
+  }
+  get estimatedHeight() {
+    if (this.heightKey) {
+      const h = blockHeights.get(this.heightKey);
+      if (h !== undefined) return h;
+    }
+    return this.est;
+  }
+  ignoreEvent(e) {
+    return this.display ? ignoreScrollableMouseDown(e) : false;
+  }
+}
 
 class HtmlWidget extends WidgetType {
   constructor(html, cls, tag = 'span', est = -1, attrs = null) {
@@ -221,17 +355,36 @@ class HtmlWidget extends WidgetType {
     this.html = html; this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
   }
   eq(o) {
-    return o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
+    return o instanceof HtmlWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
   }
-  toDOM() {
+  toDOM(view) {
     const el = document.createElement(this.tag);
     el.className = this.cls;
     el.innerHTML = this.html;
     if (this.attrs) for (const k in this.attrs) el.setAttribute(k, this.attrs[k]);
+    if (!this.cls.includes('tv-preview') && (this.cls.includes('tv-display') || this.cls.includes('tv-tablewrap'))) {
+      attachScrollReveal(el, view);
+    }
     return el;
   }
+  updateDOM(dom) {
+    if (dom.tagName.toLowerCase() !== this.tag) return false;
+    if (!dom.className.includes('tv-preview') || !this.cls.includes('tv-preview')) return false;
+    dom.className = this.cls;
+    dom.innerHTML = this.html;
+    if (this.attrs && has(this.attrs, 'style')) dom.setAttribute('style', this.attrs.style);
+    else dom.removeAttribute('style');
+    if (this.attrs && has(this.attrs, 'data-input')) dom.setAttribute('data-input', this.attrs['data-input']);
+    else dom.removeAttribute('data-input');
+    if (this.attrs) {
+      for (const k in this.attrs) if (k !== 'style' && k !== 'data-input') dom.setAttribute(k, this.attrs[k]);
+    }
+    return true;
+  }
   get estimatedHeight() { return this.est; }
-  ignoreEvent() { return false; }
+  ignoreEvent(e) {
+    return (this.cls.includes('tv-display') || this.cls.includes('tv-tablewrap')) ? ignoreScrollableMouseDown(e) : false;
+  }
 }
 
 class PreambleWidget extends WidgetType {
@@ -286,7 +439,7 @@ class CheckboxWidget extends WidgetType {
 // pulled in with \input. Committing a cell is an ordinary edit of that range, so undo, sync
 // and source control see nothing special.
 
-/** Where the table drawn in `wrap` comes from: { kind: 'doc', base } or { kind: 'input', path, src }. */
+/** Where the table drawn in `wrap` comes from: { kind: 'doc', base, md? } or { kind: 'input', path, src }. */
 function tableOrigin(view, wrap) {
   if (!wrap || !wrap.isConnected) return null;
   const pos = view.posAtDOM(wrap);
@@ -298,6 +451,7 @@ function tableOrigin(view, wrap) {
   for (let k = lo; k < sc.tokens.length && sc.tokens[k].from <= lineTo; k++) {
     const t = sc.tokens[k];
     if (t.type === 'tabular') return { kind: 'doc', base: t.from, pos };
+    if (t.type === 'md-table') return { kind: 'doc', base: t.from, pos, md: true };
     if (t.type === 'input' && has(ext.inputs, t.path) && ext.inputs[t.path] != null) return { kind: 'input', path: t.path, src: ext.inputs[t.path], pos };
   }
   return null;
@@ -342,6 +496,32 @@ function cellAt(wrap, ti, r, c) {
   return td && td.dataset.c ? td : null;
 }
 
+/** Escape unescaped `|` in a Markdown table cell without touching inline backtick code spans. */
+function escapeMdCellPipes(s) {
+  let out = '', i = 0;
+  while (i < s.length) {
+    if (s[i] === '`') {
+      let run = 1;
+      while (i + run < s.length && s[i + run] === '`') run++;
+      let j = i + run, close = -1;
+      while (j < s.length) {
+        if (s[j] === '`') {
+          let r2 = 1;
+          while (j + r2 < s.length && s[j + r2] === '`') r2++;
+          if (r2 === run) { close = j + r2; break; }
+          j += r2;
+        } else j++;
+      }
+      if (close >= 0) { out += s.slice(i, close); i = close; continue; }
+      out += s.slice(i, i + run); i += run; continue;
+    }
+    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); i += 2; continue; }
+    if (s[i] === '|') { out += '\\|'; i++; continue; }
+    out += s[i++];
+  }
+  return out;
+}
+
 /** Commit `value` into a cell. `then` (optional) names the cell to open next: { ti, r, c }. */
 export function commitCell(view, wrap, td, value, then, expect = null) {
   const origin = tableOrigin(view, wrap);
@@ -351,18 +531,36 @@ export function commitCell(view, wrap, td, value, then, expect = null) {
   const base = expect != null ? expect : old;
   const crlf = origin.kind === 'input' ? origin.src.includes('\r\n') : base.includes('\r\n');
   const baseNorm = base.includes('\r\n') ? base.replace(/\r\n/g, '\n') : base;
-  // a cell keeps the line breaks of its source; a blank line would end the paragraph, which a cell cannot hold
-  value = value.replace(/\r\n?/g, '\n').replace(/[ \t]*\n(?:[ \t]*\n)+/g, '\n').trim();
+  if (origin.md) {
+    // Markdown pipe table cells are single-line and must escape unescaped pipes outside code spans.
+    value = escapeMdCellPipes(value.replace(/\r\n?|\n/g, ' ').trim());
+  } else {
+    // a cell keeps the line breaks of its source; a blank line would end the paragraph, which a cell cannot hold
+    value = value.replace(/\r\n?/g, '\n').replace(/[ \t]*\n(?:[ \t]*\n)+/g, '\n').trim();
+  }
   if (value !== baseNorm) {
     if (expect != null && old !== expect) {
       if (then) view.focus();
       return;
     }
-    const ins = crlf ? value.replace(/\n/g, '\r\n') : value;
+    let ins = crlf ? value.replace(/\n/g, '\r\n') : value;
     // keep the source readable when text lands in a cell that was empty
-    const text = origin.kind === 'doc' ? view.state.doc.sliceString(origin.base + to, origin.base + to + 1) : origin.src.slice(to, to + 1);
-    const pad = from === to && ins && (text === '&' || text === '\\') ? ' ' : '';
-    applyTableEdit(view, origin, from, to, ins + pad, base);
+    if (origin.md) {
+      const nextCh = view.state.doc.sliceString(origin.base + to, origin.base + to + 1);
+      if (from === to && ins) {
+        const prev = origin.base + from > 0 ? view.state.doc.sliceString(origin.base + from - 1, origin.base + from) : '';
+        if (prev === '|') ins = ' ' + ins;
+        if (nextCh === '|') ins = ins + ' ';
+      } else if (ins && nextCh === '|' && /(?<!\\)(?:\\\\)*\\$/.test(ins)) {
+        // Prevent a trailing odd backslash from escaping the closing column pipe.
+        ins = ins + ' ';
+      }
+      applyTableEdit(view, origin, from, to, ins, base);
+    } else {
+      const text = origin.kind === 'doc' ? view.state.doc.sliceString(origin.base + to, origin.base + to + 1) : origin.src.slice(to, to + 1);
+      const pad = from === to && ins && (text === '&' || text === '\\') ? ' ' : '';
+      applyTableEdit(view, origin, from, to, ins + pad, base);
+    }
   }
   if (then) requestAnimationFrame(() => {
     const td2 = cellAt(findTableWrap(view, origin), then.ti, then.r, then.c);
@@ -381,7 +579,8 @@ function addRowBelow(view, wrap, td) {
   const ti = [...wrap.querySelectorAll('table.tv-table')].indexOf(table), r = tr.rowIndex;
   const nl = origin.kind === 'input' && origin.src.includes('\r\n') ? '\r\n' : '\n';
   // under a row that a macro of the document writes (\trow{…}{…}{…}), another call of it
-  applyTableEdit(view, origin, at, at, nl + (tr.dataset.add || new Array(n).fill('').join(' & ') + ' \\\\'), '');
+  const fallback = origin.md ? '| ' + new Array(n).fill('').join(' | ') + ' |' : new Array(n).fill('').join(' & ') + ' \\\\';
+  applyTableEdit(view, origin, at, at, nl + (tr.dataset.add || fallback), '');
   requestAnimationFrame(() => {
     const td2 = cellAt(findTableWrap(view, origin), ti, r + 1, 0);
     if (td2) editCell(view, td2.closest('.tv-tablewrap'), td2);
@@ -457,8 +656,10 @@ export function editCell(view, wrap, td) {
       addRowBelow(view, now, cellAt(now, ti, r, c) || td);
     } else if (e.key === 'Enter' && e.altKey) {                // a line break in the source of the cell
       e.preventDefault();
-      inp.setRangeText('\n', inp.selectionStart, inp.selectionEnd, 'end');
-      fit();
+      if (!origin.md) {
+        inp.setRangeText('\n', inp.selectionStart, inp.selectionEnd, 'end');
+        fit();
+      }
     } else if (e.key === 'Enter') leave(true, step(e.shiftKey ? -1 : 1, 0));
     else if (e.key === 'Tab') leave(true, step(0, e.shiftKey ? -1 : 1));
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -479,13 +680,14 @@ export function editCell(view, wrap, td) {
 }
 
 /** A rendered table whose cells can be edited where they are. */
-class TableWidget extends WidgetType {
-  constructor(html, cls, tag = 'div', est = -1, attrs = null) {
+export class TableWidget extends WidgetType {
+  constructor(html, cls, tag = 'div', est = -1, attrs = null, heightKey = null) {
     super();
     this.html = html; this.cls = cls; this.tag = tag; this.est = est; this.attrs = attrs;
+    this.heightKey = tag === 'div' ? (heightKey || `T|${cls}|${attrs && attrs.style || ''}|${html.length}|${shortHash(html)}`) : null;
   }
   eq(o) {
-    return o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
+    return o instanceof TableWidget && o.html === this.html && o.cls === this.cls && o.tag === this.tag && sameRecord(o.attrs, this.attrs);
   }
   toDOM(view) {
     const el = document.createElement(this.tag);
@@ -495,7 +697,7 @@ class TableWidget extends WidgetType {
     if (this.tag === 'div') {            // a table on its own lines gets a way back to its source
       const tools = document.createElement('span');
       tools.className = 'tv-table-tools';
-      tools.innerHTML = '<button type="button" data-act="source" title="Edit the LaTeX source of this table">&lt;/&gt;</button>';
+      tools.innerHTML = '<button type="button" data-act="source" title="Edit the source of this table">&lt;/&gt;</button>';
       el.appendChild(tools);
     }
     el.addEventListener('mousedown', (e) => {
@@ -503,10 +705,15 @@ class TableWidget extends WidgetType {
       const target = e.target instanceof Element ? e.target : null;
       if (!target) return;
       const wantsSource = !!(target.closest('[data-act="source"]') || e.metaKey || e.ctrlKey);
-      const td = wantsSource ? null : target.closest('td[data-c]');
+      const td = wantsSource ? null : target.closest('td[data-c], th[data-c]');
       const where = td && el.contains(td)
         ? { ti: [...el.querySelectorAll('table.tv-table')].indexOf(td.closest('table')), r: td.parentElement.rowIndex, c: td.cellIndex }
         : null;
+      if (!wantsSource && !where) {
+        const open = view.dom.querySelector('.tv-cell-input');
+        if (open) open.blur();
+        return;
+      }
       e.preventDefault();
       const open = view.dom.querySelector('.tv-cell-input');
       const prevPos = el.isConnected ? view.posAtDOM(el) : null;
@@ -522,14 +729,20 @@ class TableWidget extends WidgetType {
         else { view.dispatch({ selection: { anchor: origin.base + 1 }, scrollIntoView: true }); view.focus(); }
         return;
       }
-      if (!where) { if (open) view.focus(); return; }
       const td2 = cellAt(wrap, where.ti, where.r, where.c);
       if (td2) editCell(view, wrap, td2);
       else view.focus();
     });
+    if (this.heightKey) rememberHeight(this.heightKey, el);
     return el;
   }
-  get estimatedHeight() { return this.est; }
+  get estimatedHeight() {
+    if (this.heightKey) {
+      const h = blockHeights.get(this.heightKey);
+      if (h !== undefined) return h;
+    }
+    return this.est;
+  }
   ignoreEvent() { return true; }      // the table handles its own mouse and keys; the cursor stays put
 }
 
@@ -616,10 +829,10 @@ const markCache = Object.create(null);
 const markDeco = (cls) => markCache[cls] || (markCache[cls] = Decoration.mark({ class: cls }));
 const colorCache = Object.create(null);
 const colorDeco = (a) => colorCache[a.class + a.style] || (colorCache[a.class + a.style] = Decoration.mark({ attributes: a }));
-const tableCache = new Map();
-let tableSig = null;        // signature of state the cached tables were drawn with
-const bibTipCache = new Map();
-let bibTipSig = null;       // signature of state the cached .bib hover tooltips were drawn with
+const tableStaticCache = new Map();
+let tableStaticSig = null;  // signature for ref-free tables (independent of labelSig)
+const tableRefCache = new Map();
+let tableRefSig = null;     // signature for tables whose render accessed refInfo/citeInfo
 const decoGood = new WeakMap(); // DecorationSet -> Map<pos, { html, gen }> for display-math previews
 const decoMeta = new WeakMap(); // DecorationSet -> { preambleKey, checks } for selection-only skip
 
@@ -740,17 +953,29 @@ function build(state, prevGood = null) {
     }
     return fs && fs !== 1 ? { style: `--tv-fs:${fs}` } : null;
   };
-  const curTableSig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}|${macroMetaSig}|${labelSig}`;
-  if (tableSig !== curTableSig) { tableSig = curTableSig; tableCache.clear(); }
-  const curBibTipSig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}`;
-  if (bibTipSig !== curBibTipSig) { bibTipSig = curBibTipSig; bibTipCache.clear(); }
+  const curTableStaticSig = `${ext.gen}|${renderGen}|${sc.meta.colorSig}|${macroMetaSig}`;
+  if (tableStaticSig !== curTableStaticSig) { tableStaticSig = curTableStaticSig; tableStaticCache.clear(); }
+  const curTableRefSig = `${curTableStaticSig}|${labelSig}`;
+  if (tableRefSig !== curTableRefSig) { tableRefSig = curTableRefSig; tableRefCache.clear(); }
+  syncBibCaches(ext, sc);
   const cachedTable = (key, make) => {
-    let html = tableCache.get(key);
-    if (html === undefined) {
-      html = make();
-      if (tableCache.size > 200) tableCache.clear();
-      tableCache.set(key, html);
-    }
+    let html = tableStaticCache.get(key);
+    if (html !== undefined) return html;
+    html = tableRefCache.get(key);
+    if (html !== undefined) return html;
+    let usedRef = false;
+    const trackedCtx = ctx && ctx.refInfo ? Object.assign({}, ctx, {
+      refInfo: (t) => { usedRef = true; return ctx.refInfo(t); },
+      refText: (t) => { usedRef = true; return ctx.refText(t); },
+      citeInfo: (t) => { usedRef = true; return ctx.citeInfo(t); },
+      citeText: (t) => { usedRef = true; return ctx.citeText(t); },
+    }) : ctx;
+    html = make(trackedCtx);
+    const cache = usedRef ? tableRefCache : tableStaticCache;
+    if (usedRef) _perfCounters.tableRefBuild++;
+    else _perfCounters.tableStaticBuild++;
+    if (cache.size > 200) cache.clear();
+    cache.set(key, html);
     return html;
   };
 
@@ -807,18 +1032,18 @@ function build(state, prevGood = null) {
             if (!thmOpenPos.has(t.from - 1)) before = pc;
           }
           if (touch(t.from, t.to + Math.max(0, after.length - 1))) mark(t.from, t.to, 'tv-src tv-math-src');
-          else widget(t.from - before.length, t.to + after.length, new HtmlWidget(withGlue(renderMath(t.tex, false), before, after), 'tv-math'));
+          else widget(t.from - before.length, t.to + after.length, new MathWidget(t.tex, false, renderGen, 'tv-math', 'span', -1, null, before, after));
           break;
         }
         const o = own(t.from, t.to);
         const rev = touch(o ? o.from : t.from, o ? o.to : t.to);
-        const html = renderMath(t.tex, true);
         const rows = (t.tex.match(/\\\\/g) || []).length + 1;
         const est = 34 + rows * 30;
         if (!rev) {
-          if (o) widget(o.from, o.to, new HtmlWidget(html, 'tv-display' + ctxClass(t.from), 'div', est, ctxAttrs(t.from)), true);
-          else widget(t.from, t.to, new HtmlWidget(html, 'tv-display tv-display-inline'));
+          if (o) widget(o.from, o.to, new MathWidget(t.tex, true, renderGen, 'tv-display' + ctxClass(t.from), 'div', est, ctxAttrs(t.from)), true);
+          else widget(t.from, t.to, new MathWidget(t.tex, true, renderGen, 'tv-display tv-display-inline'));
         } else {
+          const html = renderMath(t.tex, true);
           let preview = html, stale = '';
           if (isMathError(html)) {
             const g = prevGood && prevGood.get(t.from);
@@ -843,7 +1068,7 @@ function build(state, prevGood = null) {
       case 'tabular': {
         skip = t.to;
         const src = doc.sliceString(t.from, t.to);
-        const html = cachedTable(src, () => tabularHtml(src, ctx));
+        const html = cachedTable(src, (c) => tabularHtml(src, c));
         let o = own(t.from, t.to);
         if (!o) {
           // A table wrapped on its own line in \resizebox{…}{…}{\begin{tabular}…\end{tabular}} is still a block table.
@@ -980,7 +1205,7 @@ function build(state, prevGood = null) {
         const src = has(ext.inputs, t.path) ? ext.inputs[t.path] : null;
         // the numbers its captions took are part of what is drawn
         const nums = t.sub ? t.sub.tokens.filter((u) => u.num && u.kind === 'caption').map((u) => u.num).join(',') : '';
-        const html = src != null ? cachedTable(`\\input ${nums} ${src}`, () => inputHtml(src, ctx, t.sub)) : null;
+        const html = src != null ? cachedTable(`\\input ${nums} ${src}`, (c) => inputHtml(src, c, t.sub)) : null;
         if (!html) {
           if (touch(t.from, t.to)) mark(t.from, t.to, 'tv-src');
           else widget(t.from, t.to, new HtmlWidget('↳ ' + esc(t.path), 'tv-input', 'span', -1, { 'data-input': t.path, title: '⌘-click to open' }));
@@ -1227,10 +1452,10 @@ function build(state, prevGood = null) {
 
       case 'md-table': {
         skip = t.to;
-        const html = mdTableHtml(t);
+        const html = cachedTable('md:' + doc.sliceString(t.from, t.to), () => mdTableHtml(t));
         const est = 36 + (t.rows.length + 1) * 28;
         if (!touch(t.from, t.to)) {
-          widget(t.from, t.to, new HtmlWidget(html, 'tv-tablewrap', 'div', est), true);
+          widget(t.from, t.to, new TableWidget(html, 'tv-tablewrap', 'div', est), true);
         } else {
           eachLine(t.from, t.to, (l) => addLine(l.from, 'tv-src-line'));
           rep(t.to, t.to, Decoration.widget({ widget: new HtmlWidget(html, 'tv-tablewrap tv-preview', 'div', est), block: true, side: 1 }));

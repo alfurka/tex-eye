@@ -112,4 +112,185 @@ export default async function (t) {
     return { ok: txt.includes('\\footnote{}This is the model of') && !txt.includes('\\\\footnote{}'), inside: txt.slice(head - 1, head + 1) === '{}' };
   });
   t.assert(footCheck.ok && footCheck.inside, `\\foot + Enter inserts \\footnote{} with cursor inside {} (${JSON.stringify(footCheck)})`);
+
+  // Overflowing horizontal scrollbars: wide display equation & wide editable table.
+  const wideEqTerms = Array.from({ length: 40 }, (_, i) => `a_{${i + 1}}`).join(' + ');
+  const wideEq = `\n\\begin{equation}\n${wideEqTerms} = 0\n\\end{equation}\n`;
+  await page.evaluate((eq) => {
+    const v = window.__tv.view;
+    const txt = v.state.doc.toString();
+    const at = txt.lastIndexOf('\\end{document}');
+    const neutral = txt.indexOf('This is the model of');
+    v.dispatch({
+      changes: { from: at, to: at, insert: eq },
+      selection: { anchor: neutral },
+    });
+  }, wideEq);
+  await t.scrollTo('a_{40}', 'center');
+  await t.sleep(250);
+
+  const findWideEq = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('.tv-display:not(.tv-preview)')]
+      .find((n) => n.scrollWidth > n.clientWidth && n.textContent.includes('40'));
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    window.__wideEqEl = el;
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      scrollLeft: el.scrollLeft,
+      left: r.left,
+      top: r.top,
+      width: r.width,
+      height: r.height,
+      bottom: r.bottom,
+    };
+  });
+  let eqBox = await findWideEq();
+  t.assert(eqBox && eqBox.scrollWidth > eqBox.clientWidth, `wide display equation overflows horizontally (${JSON.stringify(eqBox)})`);
+
+  // (a) Horizontal wheel and scrollbar-bottom mousedown+scroll on .tv-display scroll without opening raw source.
+  await page.mouse.move(eqBox.left + eqBox.width / 2, eqBox.top + eqBox.height / 2);
+  await page.mouse.wheel({ deltaX: 140, deltaY: 0 });
+  await t.sleep(150);
+  const afterWheel = await page.evaluate(() => ({
+    connected: !!window.__wideEqEl?.isConnected,
+    scrollLeft: window.__wideEqEl?.scrollLeft ?? -1,
+    hasSrc: [...document.querySelectorAll('.tv-src-line')].some((n) => n.textContent.includes('a_{40}')),
+  }));
+  t.assert(
+    afterWheel.connected && afterWheel.scrollLeft > 0 && !afterWheel.hasSrc,
+    `horizontal wheel scrolls overflowing .tv-display without opening raw source (${JSON.stringify(afterWheel)})`,
+  );
+
+  // Scrollbar-bottom mousedown + scroll + horizontal drag + mouseup must keep .tv-display mounted.
+  eqBox = await findWideEq();
+  await page.mouse.move(eqBox.left + 40, eqBox.bottom - 3);
+  await page.mouse.down();
+  await t.sleep(80);
+  const midDown = await page.evaluate(() => ({
+    connected: !!window.__wideEqEl?.isConnected,
+    hasSrc: [...document.querySelectorAll('.tv-src-line')].some((n) => n.textContent.includes('a_{40}')),
+  }));
+  t.assert(midDown.connected && !midDown.hasSrc, `mousedown on overflowing .tv-display does not immediately reveal source (${JSON.stringify(midDown)})`);
+  await page.evaluate(() => { window.__wideEqEl.scrollLeft += 100; });
+  await page.mouse.move(eqBox.left + 120, eqBox.bottom - 3, { steps: 4 });
+  await page.mouse.up();
+  await t.sleep(150);
+  const afterDrag = await page.evaluate(() => ({
+    connected: !!window.__wideEqEl?.isConnected,
+    scrollLeft: window.__wideEqEl?.scrollLeft ?? -1,
+    hasSrc: [...document.querySelectorAll('.tv-src-line')].some((n) => n.textContent.includes('a_{40}')),
+  }));
+  t.assert(
+    afterDrag.connected && afterDrag.scrollLeft > afterWheel.scrollLeft && !afterDrag.hasSrc,
+    `scrollbar-bottom mousedown+scroll on .tv-display keeps formula rendered without opening source (${JSON.stringify(afterDrag)})`,
+  );
+
+  // (b) Ordinary click on formula body (without scrolling) opens raw source + .tv-display.tv-preview,
+  // and typing updates .tv-display.tv-preview in place via updateDOM while preserving scrollLeft.
+  eqBox = await findWideEq();
+  await page.evaluate(() => { window.getSelection()?.removeAllRanges(); });
+  await page.mouse.click(eqBox.left + eqBox.width / 2, eqBox.top + eqBox.height / 2);
+  await t.sleep(200);
+  const openedPreview = await page.evaluate(() => {
+    const prev = document.querySelector('.tv-display.tv-preview');
+    const hasSrc = [...document.querySelectorAll('.tv-src-line')].some((n) => n.textContent.includes('a_{40}'));
+    return {
+      hasSrc,
+      hasPreview: !!prev,
+      overflows: prev ? prev.scrollWidth > prev.clientWidth : false,
+    };
+  });
+  t.assert(
+    openedPreview.hasSrc && openedPreview.hasPreview && openedPreview.overflows,
+    `ordinary click on overflowing .tv-display opens raw source and overflowing .tv-display.tv-preview (${JSON.stringify(openedPreview)})`,
+  );
+
+  // Position cursor inside the equation, scroll the preview horizontally, then type to verify in-place updateDOM.
+  await t.goto('a_{40} = 0', 6);
+  await t.sleep(100);
+  const previewScrollBefore = await page.evaluate(() => {
+    const prev = document.querySelector('.tv-display.tv-preview');
+    window.__widePreviewEl = prev;
+    prev.scrollLeft = 140;
+    return prev.scrollLeft;
+  });
+  t.assert(previewScrollBefore > 0, `preview scrolled horizontally before typing (${previewScrollBefore})`);
+  await page.keyboard.type(' + a_{41}', { delay: 5 });
+  await t.sleep(200);
+  const afterPreviewEdit = await page.evaluate(() => {
+    const prev = document.querySelector('.tv-display.tv-preview');
+    return {
+      sameNode: prev === window.__widePreviewEl,
+      scrollLeft: prev ? prev.scrollLeft : -1,
+      has41: prev ? prev.textContent.includes('41') : false,
+    };
+  });
+  t.assert(
+    afterPreviewEdit.sameNode && afterPreviewEdit.scrollLeft === previewScrollBefore && afterPreviewEdit.has41,
+    `typing updates .tv-display.tv-preview in place (same DOM node) and preserves scrollLeft (${JSON.stringify(afterPreviewEdit)})`,
+  );
+
+  // (c) Wide .tv-tablewrap.tv-editable scrolls horizontally without opening raw source or breaking.
+  const wideCols = Array.from({ length: 12 }, (_, i) => `WideColumn${String(i + 1).padStart(2, '0')}`).join(' & ');
+  const wideVals = Array.from({ length: 12 }, (_, i) => `LongCellValue${String(i + 1).padStart(2, '0')}`).join(' & ');
+  const wideTable = `\n\\begin{tabular}{${'l'.repeat(12)}}\n${wideCols} \\\\\n${wideVals} \\\\\n\\end{tabular}\n`;
+  await page.evaluate((tbl) => {
+    const v = window.__tv.view;
+    const txt = v.state.doc.toString();
+    const at = txt.lastIndexOf('\\end{document}');
+    const neutral = txt.indexOf('This is the model of');
+    v.dispatch({
+      changes: { from: at, to: at, insert: tbl },
+      selection: { anchor: neutral },
+    });
+  }, wideTable);
+  await t.scrollTo('WideColumn12', 'center');
+  await t.sleep(250);
+
+  const findWideTable = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('.tv-tablewrap.tv-editable')]
+      .find((n) => n.textContent.includes('WideColumn12'));
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    window.__wideTableEl = el;
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      scrollLeft: el.scrollLeft,
+      left: r.left,
+      top: r.top,
+      width: r.width,
+      height: r.height,
+      bottom: r.bottom,
+    };
+  });
+  let tblBox = await findWideTable();
+  t.assert(tblBox && tblBox.scrollWidth > tblBox.clientWidth, `wide .tv-tablewrap.tv-editable overflows horizontally (${JSON.stringify(tblBox)})`);
+
+  await page.mouse.move(tblBox.left + tblBox.width / 2, tblBox.top + tblBox.height / 2);
+  await page.mouse.wheel({ deltaX: 160, deltaY: 0 });
+  await t.sleep(150);
+  tblBox = await findWideTable();
+  await page.mouse.move(tblBox.left + 30, tblBox.bottom - 2);
+  await page.mouse.down();
+  await page.evaluate(() => { window.__wideTableEl.scrollLeft += 80; });
+  await page.mouse.move(tblBox.left + 100, tblBox.bottom - 2, { steps: 3 });
+  await page.mouse.up();
+  await t.sleep(150);
+  const afterTableScroll = await page.evaluate(() => ({
+    connected: !!window.__wideTableEl?.isConnected,
+    scrollLeft: window.__wideTableEl?.scrollLeft ?? -1,
+    hasSrc: [...document.querySelectorAll('.tv-src-line')].some((n) => n.textContent.includes('WideColumn12')),
+    hasInput: !!document.querySelector('.tv-cell-input'),
+  }));
+  t.assert(
+    afterTableScroll.connected && afterTableScroll.scrollLeft > 0 && !afterTableScroll.hasSrc && !afterTableScroll.hasInput,
+    `wide .tv-tablewrap.tv-editable scrolls horizontally without opening raw source or cell editor (${JSON.stringify(afterTableScroll)})`,
+  );
+  t.assert((await t.state()).errors.length === 0, 'no script errors after horizontal scroll tests');
 }
+

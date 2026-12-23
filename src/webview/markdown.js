@@ -25,31 +25,109 @@ const OL_RE = /^([ \t]*)(\d+[.)])[ \t]+/;
 const isWord = (ch) => !!ch && /[\p{L}\p{N}_]/u.test(ch);
 const indentOf = (ws) => Math.min(6, Math.floor(ws.replace(/\t/g, '  ').length / 2) + 1);
 
-/** Split a GFM table row into trimmed cell strings, honoring escaped pipes \| and code spans. */
-function splitTableRow(line) {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|') && !isEscapedChar(s, s.length - 1)) s = s.slice(0, -1);
-  const cells = [];
-  let start = 0, ticks = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '\\') { i++; continue; }
+/** Check whether a matching closing backtick run of exact length `ticks` exists in line[from..end). */
+function hasClosingBackticks(line, from, end, ticks) {
+  let j = from;
+  while (j < end) {
+    if (line.charCodeAt(j) === 96) {
+      let n = 1;
+      while (j + n < end && line.charCodeAt(j + n) === 96) n++;
+      if (n === ticks) return true;
+      j += n;
+      continue;
+    }
+    j++;
+  }
+  return false;
+}
+
+/** Skip up to `maxIndent` leading spaces or tabs in `line`. */
+function skipIndent(line, maxIndent) {
+  let i = 0;
+  while (i < maxIndent && i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+  return i;
+}
+
+/** Split `line[start..end)` on unescaped pipes outside inline backtick code spans into `[from, to]` ranges. */
+function splitCellsRaw(line, start, end) {
+  const raw = [];
+  let cellStart = start, ticks = 0;
+  for (let i = start; i < end; i++) {
+    const c = line[i];
+    if (c === '\\' && ticks === 0) { i++; continue; }
     if (c === '`') {
       let n = 1;
-      while (s[i + n] === '`') n++;
-      if (ticks === 0) ticks = n;
-      else if (n === ticks) ticks = 0;
+      while (i + n < end && line[i + n] === '`') n++;
+      if (ticks === 0) {
+        if (hasClosingBackticks(line, i + n, end, n)) ticks = n;
+      } else if (n === ticks) {
+        ticks = 0;
+      }
       i += n - 1;
       continue;
     }
     if (c === '|' && ticks === 0) {
-      cells.push(s.slice(start, i).trim());
-      start = i + 1;
+      raw.push([cellStart, i]);
+      cellStart = i + 1;
     }
   }
-  cells.push(s.slice(start).trim());
-  return cells;
+  raw.push([cellStart, end]);
+  return raw;
+}
+
+/**
+ * Split a GFM table row into `{ text, from, to }` cell descriptors with offsets relative to
+ * `table.from` (`lineOffset = line.from - table.from`), honoring escaped `\|` and code spans.
+ */
+function splitTableRowRanges(line, lineOffset = 0, opts = null) {
+  const crEnd = line.endsWith('\r') ? line.length - 1 : line.length;
+  let wsLo = 0, wsHi = crEnd;
+  while (wsLo < wsHi && /\s/.test(line[wsLo])) wsLo++;
+  while (wsHi > wsLo && /\s/.test(line[wsHi - 1])) wsHi--;
+
+  const leadPipe = wsLo < wsHi && line[wsLo] === '|';
+  const trailPipe = wsHi > wsLo + (leadPipe ? 1 : 0) && line[wsHi - 1] === '|' && !isEscapedChar(line, wsHi - 1);
+  const indentStart = opts && opts.indentLen ? skipIndent(line, opts.indentLen) : 0;
+
+  let stripLead, stripTrail;
+  if (!opts || (opts.hasLeadPipe && opts.hasTrailPipe)) {
+    stripLead = leadPipe;
+    stripTrail = trailPipe;
+  } else if (!opts.hasLeadPipe && !opts.hasTrailPipe) {
+    stripLead = false;
+    stripTrail = false;
+    if (leadPipe && trailPipe && opts.cols > 0 && splitCellsRaw(line, indentStart, crEnd).length > opts.cols) {
+      stripLead = true;
+      stripTrail = true;
+    }
+  } else {
+    stripLead = opts.hasLeadPipe && leadPipe;
+    stripTrail = opts.hasTrailPipe && trailPipe;
+    if (!stripLead && leadPipe && opts.cols > 0 && splitCellsRaw(line, indentStart, stripTrail ? wsHi - 1 : crEnd).length > opts.cols) {
+      stripLead = true;
+    }
+    if (!stripTrail && trailPipe && opts.cols > 0 && splitCellsRaw(line, stripLead ? wsLo + 1 : indentStart, crEnd).length > opts.cols) {
+      stripTrail = true;
+    }
+  }
+
+  const start = stripLead ? wsLo + 1 : indentStart;
+  const end = stripTrail ? wsHi - 1 : crEnd;
+  return splitCellsRaw(line, start, end).map(([a, b]) => {
+    let ca = a, cb = b;
+    while (ca < cb && /\s/.test(line[ca])) ca++;
+    while (cb > ca && /\s/.test(line[cb - 1])) cb--;
+    if (ca < cb) {
+      return { text: line.slice(ca, cb), from: lineOffset + ca, to: lineOffset + cb };
+    }
+    const mid = Math.floor((a + b) / 2);
+    return { text: '', from: lineOffset + mid, to: lineOffset + mid };
+  });
+}
+
+/** Split a GFM table row into trimmed cell strings, honoring escaped pipes \| and code spans. */
+function splitTableRow(line) {
+  return splitTableRowRanges(line, 0).map((c) => c.text);
 }
 
 function isEscapedChar(s, pos) {
@@ -545,22 +623,46 @@ export function scanMarkdown(text) {
     if (l.text.includes('|') && l.next < n) {
       const sepLine = lineAt(text, l.next);
       if (sepLine.text.includes('|') && TABLE_SEP.test(sepLine.text)) {
-        const header = splitTableRow(l.text);
+        const headerTrim = l.text.trim();
+        const indent = /^[ \t]*/.exec(l.text)[0];
+        const hasLeadPipe = headerTrim.startsWith('|');
+        const hasTrailPipe = headerTrim.length > (hasLeadPipe ? 1 : 0)
+          && headerTrim.endsWith('|') && !isEscapedChar(headerTrim, headerTrim.length - 1);
+        const headerCells = splitTableRowRanges(l.text, 0, { hasLeadPipe, hasTrailPipe, indentLen: indent.length });
+        const header = headerCells.map((c) => c.text);
+        const cols = header.length;
         const aligns = splitTableRow(sepLine.text).map((c) => {
           const left = c.startsWith(':'), right = c.endsWith(':');
           return left && right ? 'center' : right ? 'right' : 'left';
         });
+        const rowOpts = { hasLeadPipe, hasTrailPipe, cols, indentLen: indent.length };
         const rows = [];
+        const rowCells = [];
+        const rowEnds = [];
         let lastTo = sepLine.to;
         let cur = sepLine.next;
         while (cur < n) {
           const rl = lineAt(text, cur);
           if (!rl.text.trim() || !rl.text.includes('|') || FENCE_OPEN.test(rl.text) || ATX_HEAD.test(rl.text)) break;
-          rows.push(splitTableRow(rl.text));
+          const cells = splitTableRowRanges(rl.text, rl.from - l.from, rowOpts);
+          rowCells.push(cells);
+          rows.push(cells.map((c) => c.text));
+          rowEnds.push(rl.to - l.from);
           lastTo = rl.to;
           cur = rl.next;
         }
-        push({ type: 'md-table', from: l.from, to: lastTo, header, aligns, rows });
+        let rowAdd;
+        if (hasLeadPipe && hasTrailPipe) rowAdd = indent + '|' + '  |'.repeat(cols);
+        else if (hasLeadPipe) rowAdd = indent + '|' + Array(cols).fill('  ').join('|');
+        else if (hasTrailPipe) rowAdd = indent + Array(cols).fill('  ').join('|') + '|';
+        else rowAdd = indent + Array(cols).fill(' ').join('|');
+        push({
+          type: 'md-table', from: l.from, to: lastTo,
+          header, aligns, rows,
+          headerCells, rowCells,
+          headerEnd: sepLine.to - l.from,
+          rowEnds, rowAdd,
+        });
         pos = cur;
         continue;
       }
@@ -646,9 +748,13 @@ export function mdTableHtml(tok) {
     const a = tok.aligns[i];
     return a === 'center' || a === 'right' ? ` style="text-align:${a}"` : '';
   };
-  let html = '<table class="tv-table tv-md-table"><thead><tr class="tv-rule-heavy">';
+  const addAttr = tok.rowAdd != null ? ` data-add="${esc(tok.rowAdd)}"` : '';
+  const headRowAttr = tok.headerEnd != null ? ` data-end="${tok.headerEnd}" data-n="${cols}"${addAttr}` : '';
+  let html = `<table class="tv-table tv-md-table"><thead><tr class="tv-rule-heavy"${headRowAttr}>`;
   for (let i = 0; i < cols; i++) {
-    html += `<th${alignStyle(i)}>${mdInlineToHtml(tok.header[i] || '')}</th>`;
+    const c = tok.headerCells && tok.headerCells[i];
+    const cellAttr = c ? ` data-c="${c.from}:${c.to}"` : '';
+    html += `<th${alignStyle(i)}${cellAttr}>${mdInlineToHtml(tok.header[i] || '')}</th>`;
   }
   html += '</tr></thead><tbody>';
   for (let r = 0; r < tok.rows.length; r++) {
@@ -656,9 +762,15 @@ export function mdTableHtml(tok) {
     const cls = [];
     if (r === 0) cls.push('tv-rule-light');
     if (r === tok.rows.length - 1) cls.push('tv-rule-bottom-heavy');
-    html += cls.length ? `<tr class="${cls.join(' ')}">` : '<tr>';
+    const clsAttr = cls.length ? ` class="${cls.join(' ')}"` : '';
+    const rowEnd = tok.rowEnds && tok.rowEnds[r];
+    const rowAttr = rowEnd != null ? ` data-end="${rowEnd}" data-n="${cols}"${addAttr}` : '';
+    html += `<tr${clsAttr}${rowAttr}>`;
+    const rcells = tok.rowCells && tok.rowCells[r];
     for (let i = 0; i < cols; i++) {
-      html += `<td${alignStyle(i)}>${mdInlineToHtml(row[i] || '')}</td>`;
+      const c = rcells && rcells[i];
+      const cellAttr = c ? ` data-c="${c.from}:${c.to}"` : '';
+      html += `<td${alignStyle(i)}${cellAttr}>${mdInlineToHtml(row[i] || '')}</td>`;
     }
     html += '</tr>';
   }

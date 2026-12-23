@@ -9,10 +9,10 @@ import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { tags } from '@lezer/highlight';
 import {
   externalField, modeField, parseField, decoField, mathTip, setExternal, setMode, assetsChanged,
-  focusField, setFocus, neutralPos, commitCell, titlePartPos, togglePreamble,
+  focusField, setFocus, neutralPos, commitCell, titlePartPos, togglePreamble, clearMeasuredHeights,
 } from './decorate.js';
 import { LIST_ENVS } from './latex.js';
-import { figureStats, invalidateAssets } from './figures.js';
+import { figureStats, invalidateAssets, clearFigureHeights } from './figures.js';
 import { texComplete } from './complete.js';
 import { disableTikz, tikzError } from './tikz.js';
 import { lineNumbers } from './lines.js';
@@ -394,7 +394,7 @@ function debugState() {
     inputTables: root.querySelectorAll('.tv-tablewrap[data-input] .tv-table').length,
     references: root.querySelectorAll('.tv-refs-entry').length,
     inputRows: root.querySelectorAll('.tv-tablewrap[data-input] .tv-table tr').length,
-    cells: [...root.querySelectorAll('.tv-tablewrap.tv-editable td[data-c]')].slice(0, 400).map((n) => n.textContent),
+    cells: [...root.querySelectorAll('.tv-tablewrap.tv-editable td[data-c], .tv-tablewrap.tv-editable th[data-c]')].slice(0, 400).map((n) => n.textContent),
     captions: [...root.querySelectorAll('.tv-caption-label')].map((n) => n.textContent.trim()),
     figureErrors: [...root.querySelectorAll('.tv-figure .tv-missing')].map((n) => n.textContent),
     figureStats: figureStats(),
@@ -464,6 +464,8 @@ function applyConfig(cfg) {
   if (cfg.maxWidth) st.setProperty('--tv-width', cfg.maxWidth + 'rem');
   if (cfg.fontFamily) st.setProperty('--tv-font', cfg.fontFamily);
   else st.removeProperty('--tv-font');
+  clearMeasuredHeights();
+  clearFigureHeights();
   if (tikzPreview !== !!cfg.tikzPreview) {
     tikzPreview = !!cfg.tikzPreview;
     if (!tikzPreview) disableTikz();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FigureWidget, invalidateAssets, figureStats, normPath, candidates, assetUrl, widthFromOpt } from '../src/webview/figures.js';
+import { FigureWidget, invalidateAssets, figureStats, normPath, candidates, assetUrl, widthFromOpt, estimateFigureHeight } from '../src/webview/figures.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -53,6 +53,76 @@ test('widthFromOpt parses valid values and rejects malformed edge cases', () => 
     assert.deepEqual(widthFromOpt(bad), {}, `expected {} for ${JSON.stringify(bad)}`);
   }
 });
+
+test('estimateFigureHeight computes aspect-ratio height with opt, fallback, and clamping', () => {
+  // Missing info or unavailable dimensions fall back cleanly
+  assert.equal(estimateFigureHeight(null, ''), 60);
+  assert.equal(estimateFigureHeight(undefined, 'width=0.5\\textwidth'), 60);
+  assert.equal(estimateFigureHeight({ w: 0, h: 0 }, ''), 360);
+  assert.equal(estimateFigureHeight({ w: 200, h: 0 }, ''), 360);
+  assert.equal(estimateFigureHeight({}, ''), 360);
+
+  // Aspect ratio using full column width when natural width >= TEXTWIDTH_PT (468)
+  assert.equal(estimateFigureHeight({ w: 600, h: 300 }, ''), 384);
+  assert.equal(estimateFigureHeight({ w: 600, h: 300 }, '', 500), 266);
+
+  // Natural width smaller than TEXTWIDTH_PT scales proportionally
+  assert.equal(estimateFigureHeight({ w: 234, h: 234 }, ''), 384);
+
+  // Explicit width=0.5\textwidth
+  assert.equal(estimateFigureHeight({ w: 600, h: 300 }, 'width=0.5\\textwidth'), 200);
+  assert.equal(estimateFigureHeight({ w: 200, h: 400 }, 'width=0.5\\textwidth'), 752);
+
+  // scale option (capped at full column width)
+  assert.equal(estimateFigureHeight({ w: 234, h: 234 }, 'scale=0.5'), 200);
+  assert.equal(estimateFigureHeight({ w: 468, h: 234 }, 'scale=2'), 384);
+
+  // Clamping to [40, 1200]
+  assert.equal(estimateFigureHeight({ w: 1000, h: 10 }, 'width=0.5\\textwidth'), 40);
+  assert.equal(estimateFigureHeight({ w: 100, h: 1000 }, 'width=\\textwidth'), 1200);
+});
+
+test('FigureWidget.estimatedHeight caches measured DOM height and clears on invalidation', () => withMocks(async () => {
+  globalThis.Image = class {
+    set src(_) { queueMicrotask(() => { this.naturalWidth = 400; this.naturalHeight = 200; this.onload?.(); }); }
+  };
+  const reads = [];
+  const view = { requestMeasure(req) { if (req && req.read) reads.push(req.read); } };
+
+  const inlineFig = new FigureWidget('est-height.png', '', '/doc', [], 0, false);
+  assert.equal(inlineFig.estimatedHeight, -1);
+
+  const fig = new FigureWidget('est-height.png', 'width=0.5\\textwidth', '/doc', [], 0, true);
+  assert.equal(fig.estimatedHeight, 60);
+
+  const el = fig.toDOM(view);
+  await tick();
+  // Loaded into done with w=300, h=150 -> estimateFigureHeight = 200 before DOM measurement runs
+  assert.equal(fig.estimatedHeight, 200);
+  assert.equal(reads.length, 1);
+
+  // Running the scheduled measure read caches rounded offsetHeight
+  el.offsetHeight = 213.4;
+  reads.pop()();
+  assert.equal(fig.estimatedHeight, 213);
+  assert.equal(new FigureWidget('est-height.png', 'width=0.5\\textwidth', '/doc', [], 0, true).estimatedHeight, 213);
+  // Different opt uses its own estimate rather than the other opt's measured height
+  assert.equal(new FigureWidget('est-height.png', 'width=\\textwidth', '/doc', [], 0, true).estimatedHeight, 384);
+
+  // Sync done-hit path also schedules measurement update
+  const cachedFig = new FigureWidget('est-height.png', 'width=\\textwidth', '/doc', [], 0, true);
+  const elCached = cachedFig.toDOM(view);
+  assert.equal(reads.length, 1);
+  elCached.offsetHeight = 391.2;
+  reads.pop()();
+  assert.equal(cachedFig.estimatedHeight, 391);
+
+  // Invalidation clears both done and measuredHeights for matching assets
+  assert.equal(invalidateAssets(['est-height.png']), true);
+  assert.equal(fig.estimatedHeight, 60);
+  assert.equal(cachedFig.estimatedHeight, 60);
+  assert.equal(new FigureWidget('est-height.png', 'width=0.5\\textwidth', '/doc', [], 1, true).estimatedHeight, 60);
+}));
 
 test('candidate priority shadowing, per-figure eq, and pending cleanup', () => withMocks(async () => {
   const existing = new Set(['/doc/figs/dir-plot.png', '/doc/other-static.png']);

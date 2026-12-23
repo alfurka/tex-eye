@@ -8,10 +8,24 @@ const done = new Map();
 const failed = new Map();
 const versions = new Map();
 const knownCands = new Map();
+const measuredHeights = new Map();
+const measuredOwners = new Map();
 const RASTER = /\.(png|jpe?g|gif|svg|webp|bmp)$/i;
 const TEXTWIDTH_PT = 468;
 const MAX_DONE = 64;
 const MAX_KNOWN = 512;
+const MAX_MEASURED = 128;
+
+function recordMeasured(key, cacheKey, h) {
+  if (measuredHeights.size >= MAX_MEASURED && !measuredHeights.has(key)) {
+    const oldest = measuredHeights.keys().next().value;
+    measuredHeights.delete(oldest);
+    measuredOwners.delete(oldest);
+  }
+  measuredHeights.delete(key);
+  measuredHeights.set(key, h);
+  measuredOwners.set(key, cacheKey);
+}
 
 let pdfP = null;
 function pdfModule() {
@@ -85,19 +99,34 @@ export function widthFromOpt(opt) {
   return {};
 }
 
+export function estimateFigureHeight(info, opt, colWidth = 736) {
+  if (!info) return 60;
+  if (!(info.w > 0 && info.h > 0)) return 360;
+  const w = widthFromOpt(opt);
+  const frac = w.frac != null ? w.frac : Math.min(1, (info.w * (w.scale || 1)) / TEXTWIDTH_PT);
+  const est = Math.round(colWidth * frac * (info.h / info.w)) + 16;
+  return Math.max(40, Math.min(1200, est));
+}
+
 export class FigureWidget extends WidgetType {
   constructor(path, opt, base, dirs, gen, block) {
     super();
     this.path = path; this.opt = opt || ''; this.base = base || ''; this.dirs = dirs || [];
     this.gen = gen; this.block = block;
     this.cacheKey = [this.base, path, ...this.dirs].join('\0');
-    this.key = [path, this.opt, this.base, ...this.dirs, versions.get(this.cacheKey) || 0, block ? 1 : 0].join('\0');
+    this.ver = versions.get(this.cacheKey) || 0;
+    this.key = [path, this.opt, this.base, ...this.dirs, this.ver, block ? 1 : 0].join('\0');
   }
   eq(o) { return o instanceof FigureWidget && o.key === this.key; }
   toDOM(view) {
     const el = document.createElement(this.block ? 'div' : 'span');
     el.className = 'tv-figure';
     const w = widthFromOpt(this.opt), k = this.cacheKey;
+    const measureHeight = () => {
+      if (!this.block || !el.isConnected || (versions.get(k) || 0) !== this.ver) return;
+      const h = Math.round(el.offsetHeight);
+      if (h > 0) recordMeasured(this.key, k, h);
+    };
     const show = (info) => {
       const img = document.createElement('img');
       img.src = info.url; img.alt = this.path;
@@ -112,7 +141,13 @@ export class FigureWidget extends WidgetType {
       knownCands.delete(k); knownCands.set(k, low);
     };
     const info = done.get(k);
-    if (info) { done.delete(k); done.set(k, info); if (knownCands.has(k)) touchKnown(); show(info); return el; }
+    if (info) {
+      done.delete(k); done.set(k, info);
+      if (knownCands.has(k)) touchKnown();
+      show(info);
+      if (this.block && view && view.requestMeasure) view.requestMeasure({ key: 'tv-fig:' + this.key, read: measureHeight });
+      return el;
+    }
     const fail = failed.get(k);
     if (fail) { el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(fail)}</span>`; return el; }
     el.innerHTML = `<span class="tv-figure-ph">${esc(this.path)}</span>`;
@@ -138,7 +173,8 @@ export class FigureWidget extends WidgetType {
     }
     entry.p.then((res) => {
       if ((versions.get(k) || 0) !== entry.ver || !el.isConnected) return;
-      show(res); view.requestMeasure();
+      show(res);
+      view.requestMeasure(this.block ? { key: 'tv-fig:' + this.key, read: measureHeight } : undefined);
     }, (err) => {
       if ((versions.get(k) || 0) !== entry.ver || !el.isConnected) return;
       el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(err && err.message || err)}</span>`;
@@ -146,7 +182,11 @@ export class FigureWidget extends WidgetType {
     });
     return el;
   }
-  get estimatedHeight() { return this.block ? (done.has(this.cacheKey) ? 360 : 60) : -1; }
+  get estimatedHeight() {
+    if (!this.block) return -1;
+    if (measuredHeights.has(this.key)) return measuredHeights.get(this.key);
+    return estimateFigureHeight(done.get(this.cacheKey), this.opt);
+  }
   ignoreEvent() { return false; }
 }
 
@@ -157,7 +197,17 @@ export function invalidateAssets(paths) {
   const keys = new Set();
   for (const [k, cands] of knownCands) if (cands.some((c) => changed.has(c))) keys.add(k);
   for (const k of keys) { done.delete(k); pending.delete(k); failed.delete(k); versions.set(k, (versions.get(k) || 0) + 1); }
+  if (keys.size) {
+    for (const [mk, ck] of measuredOwners) {
+      if (keys.has(ck)) { measuredHeights.delete(mk); measuredOwners.delete(mk); }
+    }
+  }
   return keys.size > 0;
+}
+
+export function clearFigureHeights() {
+  measuredHeights.clear();
+  measuredOwners.clear();
 }
 
 export function figureStats() {
