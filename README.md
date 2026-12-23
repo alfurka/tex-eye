@@ -14,8 +14,8 @@ A visual LaTeX and Markdown editor for VS Code. You edit the real `.tex` or `.md
 
 - **Math and macros.** Renders inline and display equations with [KaTeX](https://katex.org/docs/supported.html), picking up `\newcommand`, `\def`, `\DeclareMathOperator`, and `\DeclarePairedDelimiter` from your preamble, `\input` files, and local `.sty` packages. Click a formula to edit its source with a live preview.
 - **Numbering, refs, and citations.** Numbers sections, equations, theorems, floats, and `\input` files automatically. Resolves `\ref`, `\eqref`, `\cref`, `\autoref`, and author-year citations from `.bib` files or `\bibitem` entries, falling back to `.aux` when needed.
-- **Tables, figures, and TikZ.** Edit `tabular` cells in place (including `\input` tables and row macros). Shows PDF, PNG, and JPEG figures and subfigures. Draws `tikzpicture` and `pgfplots` diagrams offline with the bundled TeX engine, and falls back to the editable source with a small notice if a picture cannot be rendered.
-- **Markdown.** Renders `.md` and `.markdown` files with collapsible YAML frontmatter, headings, formatting, inline and fenced code, KaTeX math, GFM tables, clickable task checkboxes, local images/PDFs, links, and the same live git diff and **Revert** tools.
+- **Tables, figures, and TikZ.** Edit LaTeX `tabular` and Markdown GFM table cells in place (including `\input` tables and row macros), or click `</>` to edit the raw table source. Shows PDF, PNG, and JPEG figures and subfigures. Draws `tikzpicture` and `pgfplots` diagrams offline with the bundled TeX engine, and falls back to the editable source with a small notice if a picture cannot be rendered.
+- **Markdown.** Renders `.md` and `.markdown` files with collapsible YAML frontmatter, headings, formatting, inline and fenced code, KaTeX math, cell-editable GFM tables, clickable task checkboxes, local images/PDFs, links, and the same live git diff and **Revert** tools.
 - **Git changes and Revert.** Compares your working text against `HEAD` (or any ref in `texEye.changesBase`) word by word as you type, with dual line numbers in the margin and a hover/click **Revert** button for individual changes.
 - **Plain `.tex` and `.md` underneath.** Built on CodeMirror 6 over VS Code's own text document, so undo, external edits, formatting, and build-on-save via LaTeX Workshop work as usual.
 
@@ -24,6 +24,12 @@ A visual LaTeX and Markdown editor for VS Code. You edit the real `.tex` or `.md
 Click an equation to edit its source with a live preview:
 
 ![Editing a display equation: source with live preview](docs/editing.png)
+
+### In-place table editing
+
+Click any cell in a LaTeX or Markdown table to edit it directly, or click `</>` in the top-right corner to edit the raw table source with a live preview:
+
+![In-place table editing with the </> raw source toggle](docs/table-editing.png)
 
 ### TikZ and `pgfplots`
 
