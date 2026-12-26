@@ -153,7 +153,7 @@ export default async function (t) {
   // (a) Horizontal wheel and scrollbar-bottom mousedown+scroll on .tv-display scroll without opening raw source.
   await page.mouse.move(eqBox.left + eqBox.width / 2, eqBox.top + eqBox.height / 2);
   await page.mouse.wheel({ deltaX: 140, deltaY: 0 });
-  await t.sleep(150);
+  await t.waitFor(() => page.evaluate(() => (window.__wideEqEl?.scrollLeft || 0) > 0), 2000);
   const afterWheel = await page.evaluate(() => ({
     connected: !!window.__wideEqEl?.isConnected,
     scrollLeft: window.__wideEqEl?.scrollLeft ?? -1,
@@ -338,7 +338,7 @@ export default async function (t) {
 
   await page.mouse.move(tblBox.left + tblBox.width / 2, tblBox.top + tblBox.height / 2);
   await page.mouse.wheel({ deltaX: 160, deltaY: 0 });
-  await t.sleep(150);
+  await t.waitFor(() => page.evaluate(() => (window.__wideTableEl?.scrollLeft || 0) > 0), 2000);
   tblBox = await findWideTable();
   await page.mouse.move(tblBox.left + 30, tblBox.bottom - 2);
   await page.mouse.down();
