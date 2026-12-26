@@ -82,6 +82,16 @@
         "icon": "$(code)"
       },
       {
+        "command": "texEye.toggleSourceActive",
+        "title": "Toggle Rendered / Raw Source",
+        "category": "TeX Eye",
+        "icon": {
+          "light": "icons/source-active-light.svg",
+          "dark": "icons/source-active-dark.svg"
+        },
+        "toggled": "texEye.sourceMode"
+      },
+      {
         "command": "texEye.togglePreamble",
         "title": "Toggle Preamble",
         "category": "TeX Eye"
@@ -112,6 +122,16 @@
         "toggled": "config.texEye.showChanges"
       },
       {
+        "command": "texEye.toggleChangesActive",
+        "title": "Show Changes Since Last Commit",
+        "category": "TeX Eye",
+        "icon": {
+          "light": "icons/diff-active-light.svg",
+          "dark": "icons/diff-active-dark.svg"
+        },
+        "toggled": "config.texEye.showChanges"
+      },
+      {
         "command": "texEye.nextChange",
         "title": "Go to Next Change",
         "category": "TeX Eye"
@@ -136,12 +156,22 @@
         },
         {
           "command": "texEye.toggleChanges",
-          "when": "activeCustomEditorId == 'texEye.editor'",
+          "when": "activeCustomEditorId == 'texEye.editor' && !config.texEye.showChanges",
+          "group": "navigation@-13"
+        },
+        {
+          "command": "texEye.toggleChangesActive",
+          "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges",
           "group": "navigation@-13"
         },
         {
           "command": "texEye.toggleSource",
-          "when": "activeCustomEditorId == 'texEye.editor'",
+          "when": "activeCustomEditorId == 'texEye.editor' && !texEye.sourceMode",
+          "group": "navigation@-12"
+        },
+        {
+          "command": "texEye.toggleSourceActive",
+          "when": "activeCustomEditorId == 'texEye.editor' && texEye.sourceMode",
           "group": "navigation@-12"
         },
         {
@@ -169,6 +199,10 @@
           "when": "activeCustomEditorId == 'texEye.editor'"
         },
         {
+          "command": "texEye.toggleSourceActive",
+          "when": "false"
+        },
+        {
           "command": "texEye.togglePreamble",
           "when": "activeCustomEditorId == 'texEye.editor'"
         },
@@ -187,6 +221,10 @@
         {
           "command": "texEye.toggleChanges",
           "when": "activeCustomEditorId == 'texEye.editor'"
+        },
+        {
+          "command": "texEye.toggleChangesActive",
+          "when": "false"
         },
         {
           "command": "texEye.nextChange",

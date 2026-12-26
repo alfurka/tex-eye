@@ -233,8 +233,20 @@ export function textDiff(a, b, budget = 1000) {
     const isBlankLine = (s) => /^[ \t]*\r?\n?$/.test(s);
     const d = la.length > 1 && lb.length > 1 ? pieces(la, lb, { timeout: within(500) }, isBlankLine, isBlankLine) : null;
     if (!d) { words(subA, subB, p, p, out); return out; }
-    const oa = starts(la), ob = starts(lb);
+    // Blank-only lines must not anchor a hunk split: edited neighbors separated only by blank lines
+    // need to reach words() together so paragraph splits and inserted blocks align accurately.
+    const merged = [];
     for (const c of d) {
+      const prev = merged[merged.length - 1];
+      let blankGap = !!prev;
+      if (blankGap) {
+        for (let i = prev.toA; i < c.fromA; i++) if (!isBlankLine(la[i])) { blankGap = false; break; }
+      }
+      if (blankGap) { prev.toA = c.toA; prev.toB = c.toB; }
+      else merged.push({ fromA: c.fromA, toA: c.toA, fromB: c.fromB, toB: c.toB });
+    }
+    const oa = starts(la), ob = starts(lb);
+    for (const c of merged) {
       const fa = p + oa[c.fromA], ta = p + oa[c.toA], fb = p + ob[c.fromB], tb = p + ob[c.toB];
       if (Date.now() > deadline) out.push(new Change(fa, ta, fb, tb));
       else words(a.slice(fa, ta), b.slice(fb, tb), fa, fb, out);

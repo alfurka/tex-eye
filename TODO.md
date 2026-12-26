@@ -4,6 +4,12 @@
 
 *(No open items.)*
 
+## Done (0.9.6)
+
+- [x] **Git diff missing green highlight right after inline math** — Fixed in `0.9.6`: tightened inline-math `after` gluing in `src/webview/decorate.js` so words/brackets after punctuation (e.g. `($c = 100$).[do we need...]`) are not swallowed into `MathWidget`, and added partial widget-overlap highlighting in `src/webview/changes.js`.
+- [x] **Git diff paragraph misalignment & split delete+reinsert from blank-line anchors** — Fixed in `0.9.6`: merged consecutive line-diff hunks across blank-only gaps in `src/webview/textdiff.js` so blank lines never anchor splits across edited neighbors.
+- [x] **Active-colored `editor/title` toggle icons (Git diff & Raw source)** — Implemented in `0.9.6`: Git diff (`toggleChanges`) and Raw source (`toggleSource`) stay monochrome gray when inactive and switch to colorful 16×16 light/dark SVGs (`icons/diff-active-{light,dark}.svg`, `icons/source-active-{light,dark}.svg`) when active (`texEye.sourceMode` synced per active panel); other toolbar icons untouched.
+
 ## Done (0.9.5)
 
 - [x] **Codebase audit bug fixes, perf wins, CI & test hardening** — Fixed inline math gluing/click reveal, table cell commit-on-save/unmount & `scrollLeft` preservation, overflowing `tv-preview`/table scrollbars, escaped `closeBrackets`, `\renewcommand` 0-arg aliases & colored math macros, nested `tabular`/`$...$` parsing, Markdown math/emphasis/table edge cases, git-diff paragraph-split bars/`data-bar-chg`/block-deletion revert isolation/dual line numbers/`removedCache` caching, multi-file `rootDir` figures & watchers, Windows path/build fixes, keybinding focus guards, dark/HC-light theming, least-privilege split `release.yml`, and expanded unit (172) + browser (265) test coverage.

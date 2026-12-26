@@ -555,6 +555,22 @@ function buildDecoAndGroups(state) {
       out.push(Decoration.widget({ widget: new Removed(cachedRemovedHtml(c.del, ctx, ctxSig), sep, gi), side: -1 }).range(c.from));
     }
     if (hasIns) {
+      // If an insertion starts or ends strictly inside an inline replace widget (e.g. punctuation glued onto
+      // inline math), mark that widget as changed too so the overlapped prefix/suffix isn't silently unstyled.
+      page.between(c.from, c.to, (f, t, d) => {
+        if (t <= f || d.spec.block || !d.spec.widget) return undefined;
+        if ((f < c.from && c.from < t && c.to > t) || (c.from < f && f < c.to && c.to < t)) {
+          const key = `${f},${t}`;
+          const say = describeChange(c);
+          let m = marked.get(key);
+          if (!m) {
+            m = { f, t, say: [], changes: [c], gi };
+            marked.set(key, m);
+          }
+          m.say.push(say);
+        }
+        return undefined;
+      });
       // inclusive, to open before whatever starts at the same place: a formula that is new as a whole is then inside the mark
       out.push(Decoration.mark({ tagName: 'ins', class: 'tv-ins', inclusive: true, attributes: { 'data-chg': String(gi) } }).range(c.from, c.to));
     }

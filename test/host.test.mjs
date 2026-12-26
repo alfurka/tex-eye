@@ -446,3 +446,36 @@ test('texEye._debug command is registered in Development mode and omitted in Pro
     vscode._provider = provider;
   }
 });
+
+test('sourceState syncs texEye.sourceMode context key and active toolbar icon SVGs exist', () => {
+  executedCommands.length = 0;
+  const panel = { active: true };
+  const doc = makeDoc('/tmp/source-toggle.tex', 'Hello\n');
+  const st = { document: doc, panel, ready: true, source: false, disposables: [] };
+  provider.panels.add(st);
+  provider.lastActive = st;
+  try {
+    provider.onMessage(st, { type: 'sourceState', source: true });
+    assert.equal(st.source, true);
+    assert.deepEqual(executedCommands.at(-1), ['setContext', 'texEye.sourceMode', true]);
+    provider.onMessage(st, { type: 'sourceState', source: false });
+    assert.deepEqual(executedCommands.at(-1), ['setContext', 'texEye.sourceMode', false]);
+    provider.onMessage(st, { type: 'sourceState', source: true });
+    provider.disposePanel(st);
+    assert.deepEqual(executedCommands.at(-1), ['setContext', 'texEye.sourceMode', false]);
+  } finally {
+    provider.panels.delete(st);
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+  const cmds = new Map(pkg.contributes.commands.map((c) => [c.command, c]));
+  for (const id of ['texEye.toggleChangesActive', 'texEye.toggleSourceActive']) {
+    const c = cmds.get(id);
+    assert.ok(c && c.icon && c.icon.light && c.icon.dark, `active icon missing for ${id}`);
+    assert.ok(fs.existsSync(path.join(repo, c.icon.light)), c.icon.light);
+    assert.ok(fs.existsSync(path.join(repo, c.icon.dark)), c.icon.dark);
+    const pal = pkg.contributes.menus.commandPalette.find((m) => m.command === id);
+    assert.equal(pal?.when, 'false', `${id} must be hidden from commandPalette`);
+  }
+});
+

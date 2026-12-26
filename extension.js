@@ -43,11 +43,13 @@ function activate(context) {
     vscode.commands.registerCommand('texEye.open', (uri) => openWith(uri, false)),
     vscode.commands.registerCommand('texEye.openToSide', (uri) => openWith(uri, true)),
     vscode.commands.registerCommand('texEye.toggleSource', () => provider.command('toggleSource')),
+    vscode.commands.registerCommand('texEye.toggleSourceActive', () => provider.command('toggleSource')),
     vscode.commands.registerCommand('texEye.togglePreamble', () => provider.command('togglePreamble')),
     vscode.commands.registerCommand('texEye.showSource', () => provider.showSource()),
     vscode.commands.registerCommand('texEye.editAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
     vscode.commands.registerCommand('texEye.build', () => provider.buildCommand()),
     vscode.commands.registerCommand('texEye.toggleChanges', () => provider.toggleChanges()),
+    vscode.commands.registerCommand('texEye.toggleChangesActive', () => provider.toggleChanges()),
     vscode.commands.registerCommand('texEye.nextChange', () => provider.command('nextChange')),
     vscode.commands.registerCommand('texEye.previousChange', () => provider.command('previousChange')),
     vscode.commands.registerCommand('texEye.revertChange', () => provider.command('revertChange')),
@@ -170,9 +172,17 @@ class TexEyeProvider {
     return next;
   }
 
+  syncSourceContext(st) {
+    if (!vscode.commands || typeof vscode.commands.executeCommand !== 'function') return;
+    Promise.resolve(vscode.commands.executeCommand('setContext', 'texEye.sourceMode', !!(st && st.source))).catch(() => {});
+  }
+
   disposePanel(st) {
     this.panels.delete(st);
-    if (this.lastActive === st) this.lastActive = null;
+    if (this.lastActive === st) {
+      this.lastActive = null;
+      this.syncSourceContext(null);
+    }
     for (const t of [st.refreshTimer, st.assetTimer, st.followTimer, st.baseTimer]) if (t) clearTimeout(t);
     st.refreshTimer = st.assetTimer = st.followTimer = st.baseTimer = null;
     for (const d of st.disposables.splice(0)) d.dispose();
@@ -239,18 +249,18 @@ class TexEyeProvider {
     panel.webview.options = { enableScripts: true, localResourceRoots: roots };
 
     const st = {
-      document, panel, applying: 0, queue: Promise.resolve(), cursor: null, ready: false,
+      document, panel, applying: 0, queue: Promise.resolve(), cursor: null, ready: false, source: false,
       disposables: [], refreshTimer: null, refreshSeq: 0, assetTimer: null, changedAssets: new Set(), followTimer: null,
       base: undefined, baseWhy: null, baseSeq: 0, baseTimer: null, basePromise: null, gitWatch: null, rootWatch: null, rootWatchDir: null,
       inputFiles: {}, inputFileSet: new Set(), preambleFileSet: new Set(), readOnlyWarned: false,
       rootDir: document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : null,
     };
     this.panels.add(st);
-    if (panel.active) this.lastActive = st;
+    if (panel.active) { this.lastActive = st; this.syncSourceContext(st); }
 
     st.disposables.push(
       panel.webview.onDidReceiveMessage((m) => this.onMessage(st, m)),
-      panel.onDidChangeViewState(() => { if (panel.active) this.lastActive = st; }),
+      panel.onDidChangeViewState(() => { if (panel.active) { this.lastActive = st; this.syncSourceContext(st); } }),
     );
 
     if (document.uri.scheme === 'file') {
@@ -318,6 +328,10 @@ class TexEyeProvider {
         if (!Number.isFinite(m.offset)) break;
         st.cursor = m.offset;
         if (st.panel.active && vscode.workspace.getConfiguration('texEye').get('followCursor', true)) this.revealInTextEditors(st, m.offset);
+        break;
+      case 'sourceState':
+        st.source = !!m.source;
+        if (st.panel.active || this.lastActive === st) this.syncSourceContext(st);
         break;
       case 'open':
         this.openRelative(st, m.path).catch((e) => this.writeLog('open failed: ' + (e && e.stack || e)));

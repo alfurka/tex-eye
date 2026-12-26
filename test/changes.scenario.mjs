@@ -278,7 +278,7 @@ export default async function ({ page, goto, assert, sleep, shot, state, waitFor
   assert(!!modBarPt, 'amber margin bar shown on modified line below deleted \\item');
   if (modBarPt) {
     await page.mouse.click(modBarPt.x, modBarPt.y);
-    await sleep(150);
+    await waitFor(() => page.$('.tv-chg-tip .tv-chg-revert'), 2000);
     const modRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     await page.mouse.click(modRevPt.x, modRevPt.y);
     await sleep(150);
@@ -305,12 +305,50 @@ export default async function ({ page, goto, assert, sleep, shot, state, waitFor
   });
   assert(!!(redBarPt && redBarPt.barChg != null), 'deleted-block red bar still has data-bar-chg after reverting sibling line');
   await page.mouse.click(redBarPt.x, redBarPt.y);
-  await sleep(150);
+  await waitFor(() => page.$('.tv-chg-tip .tv-chg-revert'), 2000);
   const itemRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   await page.mouse.click(itemRevPt.x, itemRevPt.y);
   await sleep(150);
   assert(await page.evaluate(() => window.__tv.view.state.doc.toString().includes('Overidentification test')),
     'clicking Revert from the deleted-item margin bar restores the deleted \\item');
+
+  // Inserting `[do we need bias ratio?]` directly after inline math `($c = 100$).` (no space) must highlight the entire bracketed note in green.
+  const mathNoteBase = 'Table note with ($c = 100$).\n\nThe end.\n';
+  await page.evaluate((txt) => {
+    const v = window.__tv.view;
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: txt }, selection: { anchor: 0 } });
+  }, mathNoteBase);
+  await send(mathNoteBase);
+  await change('($c = 100$).', '($c = 100$).[do we need bias ratio?]');
+  await away();
+  const mathNoteIns = await page.evaluate(() => [...document.querySelectorAll('ins.tv-ins')].map((n) => n.textContent));
+  assert(
+    mathNoteIns.some((s) => s.includes('[do we need bias ratio?]')),
+    'insertion immediately after ($c = 100$). highlights the entire [do ...] note in green: ' + JSON.stringify(mathNoteIns),
+  );
+
+  // Splitting a paragraph with a blank line while the following paragraph is also edited shows a paragraph split ¶ without deleting/reinserting the second sentence.
+  const splitBase = 'First sentence here. Second sentence moves cleanly.\n\nFollowing paragraph stays below.\n\nThe end.\n';
+  await page.evaluate((txt) => {
+    const v = window.__tv.view;
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: txt }, selection: { anchor: 0 } });
+  }, splitBase);
+  await send(splitBase);
+  await page.evaluate(() => {
+    const v = window.__tv.view;
+    const next = 'First sentence here.\n\nSecond sentence moves cleanly.\n\nFollowing paragraph stays below[note].\n\nThe end.\n';
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: next }, selection: { anchor: 0 } });
+  });
+  await away();
+  const splitCheck = await page.evaluate(() => ({
+    breaks: document.querySelectorAll('ins.tv-ins-break').length,
+    dels: [...document.querySelectorAll('del.tv-del')].map((n) => n.textContent),
+    ins: [...document.querySelectorAll('ins.tv-ins:not(.tv-ins-break)')].map((n) => n.textContent),
+  }));
+  assert(
+    splitCheck.breaks === 1 && splitCheck.dels.length === 0 && splitCheck.ins.join('') === '[note]',
+    'paragraph split above edited neighbor renders one ¶ break with zero red deletions: ' + JSON.stringify(splitCheck),
+  );
 
   await send(null);
   c = await ch();

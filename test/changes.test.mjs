@@ -426,3 +426,60 @@ test('blockDels are not swept by changesInRange/revertChange, and nested MD dele
   assert.match(blockWidgets[0].html, /--tv-indent:2/);
   assert.match(blockWidgets[0].html, /Nested removed/);
 });
+
+test('blank-only lines never anchor hunk splits across edited paragraphs (inserted multi-para block & paragraph split)', () => {
+  // Case 1: inserting a multi-paragraph note above an edited paragraph while the following paragraph is also edited.
+  const oldP = 'Because clinical trials, surgical registries, and claims record exact event dates. Let $D_i = \\min(C_i, T_{\\mathrm{death},i}) \\in (0, T]$ measure follow-up (compare Schmidli et al., 2023).';
+  const a1 = 'denominators (Appendix S1.1).\n' + oldP + '\n\nBecause $N_i \\ge 1$ (Appendix S1.2). When same-day deaths.\n';
+  const b1 = 'denominators (Appendix S1.1).\n[irrelevant question: {https://www.pymc.io/projects/examples/frailty.html}\n\nis there anything in this link?]\n\n' + oldP + '[do we need this citation?]\n\nBecause $N_i \\ge 1$ (Appendix S1.2)[do we need this ref?]. When same-day deaths.\n';
+  const p1 = pairs(a1, b1);
+  assert.equal(p1.length, 3, JSON.stringify(p1));
+  assert.equal(p1[0][0], '');
+  assert.match(p1[0][1], /^\[irrelevant question:.*is there anything in this link\?\]\n\n$/s);
+  assert.deepEqual(p1[1], ['', '[do we need this citation?]']);
+  assert.deepEqual(p1[2], ['', '[do we need this ref?]']);
+
+  // Case 2: splitting a paragraph with a blank line while the following paragraph is also edited.
+  const s1 = 'Under stationary rates, since $E[N] = D_i$.';
+  const s2 = 'Risk-driven health plan switching provides a clear example.';
+  const a2 = s1 + ' ' + s2 + '\n\nWhen hospitalizations trigger mortality.\n';
+  const b2 = s1 + '\n\n' + s2 + '\n\nWhen hospitalizations trigger mortality[note].\n';
+  const c2 = changeList(state(a2, b2));
+  assert.equal(c2.length, 2, JSON.stringify(c2));
+  assert.equal(c2[0].para, 'split');
+  assert.equal(c2[1].del, '');
+  assert.equal(c2[1].ins, '[note]');
+});
+
+test('inline math does not glue words/brackets after punctuation, and partial overlap marks widget as modified', async () => {
+  const { changes } = await import('../src/webview/changes.js');
+  const { focusField, externalField, modeField, parseField, decoField } = await import('../src/webview/decorate.js');
+
+  // Inserting `[do we need bias ratio?]` directly after `($c = 100$).` (no space) must NOT be glued into MathWidget.
+  const before = 'Results for ($c = 100$).\n';
+  const after = 'Results for ($c = 100$).[do we need bias ratio?]\n';
+  const st = EditorState.create({
+    doc: after,
+    extensions: [focusField, externalField, modeField, parseField, decoField, changes],
+  }).update({ effects: setDiffBase.of(before) }).state;
+  let mathRange = null;
+  for (const it = st.field(decoField).iter(); it.value; it.next()) {
+    if (it.value.spec?.widget?.cls === 'tv-math') mathRange = [it.from, it.to, it.value.spec.widget.after];
+  }
+  assert.deepEqual(mathRange, [after.indexOf('($c'), after.indexOf('['), ').']);
+
+  // Legitimate glued punctuation (`,`) inserted together with trailing words (` bar`) marks MathWidget `.tv-mod` too.
+  const before2 = 'Value $x$ here.\n';
+  const after2 = 'Value $x$, bar here.\n';
+  const st2 = EditorState.create({
+    doc: after2,
+    extensions: [focusField, externalField, modeField, parseField, decoField, changes],
+  }).update({ effects: setDiffBase.of(before2) }).state;
+  const classes = [];
+  for (const it = st2.field(changes[1]).deco.iter(); it.value; it.next()) {
+    if (it.value.spec?.class) classes.push([it.value.spec.class, after2.slice(it.from, it.to)]);
+  }
+  assert.ok(classes.some(([cls, txt]) => cls === 'tv-mod' && txt === '$x$,'), JSON.stringify(classes));
+  assert.ok(classes.some(([cls, txt]) => cls === 'tv-ins' && txt === ', bar'), JSON.stringify(classes));
+});
+

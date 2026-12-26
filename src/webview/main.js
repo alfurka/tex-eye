@@ -398,6 +398,7 @@ function create(msg) {
   view.dispatch(msg.cursor == null
     ? { selection: { anchor: cursor } }
     : { selection: { anchor: cursor }, effects: EditorView.scrollIntoView(cursor, { y: 'center' }) });
+  post({ type: 'sourceState', source: !!state.field(modeField).source });
   if (document.hasFocus()) view.focus();
   window.addEventListener('focus', () => { if (view && !view.dom.contains(document.activeElement)) view.focus(); });
   new MutationObserver(() => {
@@ -411,6 +412,7 @@ function toggleSource() {
   const source = !view.state.field(modeField).source;
   view.dispatch({ effects: [setMode.of({ source }), EditorView.scrollIntoView(view.state.selection.main.head, { y: 'center' })] });
   if (vscode) vscode.setState(Object.assign({}, vscode.getState(), { source }));
+  post({ type: 'sourceState', source });
 }
 
 function debugState() {

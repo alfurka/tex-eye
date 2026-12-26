@@ -1519,8 +1519,8 @@ function build(state, prevGood = null) {
           let after = '';
           const tailSrc = doc.sliceString(t.to, t.to + 8);
           const gm = mode.lang === 'md'
-            ? (/^[^\s\\${}~%&#<>`*_\[\]]{1,6}(?=\s|$)/.exec(tailSrc) || /^[.,;:!?)]{1,3}/.exec(tailSrc))
-            : (/^[^\s\\${}~%&#<>`]{1,6}(?=\s|$)/.exec(tailSrc) || /^[.,;:!?)\]]{1,3}/.exec(tailSrc));
+            ? (/^(?:[.,;:!?)'"\u2019]+|['\u2019]s|-[a-zA-Z]{1,4})(?=\s|$)/.exec(tailSrc) || /^[.,;:!?)]{1,3}/.exec(tailSrc))
+            : (/^(?:[.,;:!?)'"\u2019\]]+|['\u2019]s|-[a-zA-Z]{1,4})(?=\s|$)/.exec(tailSrc) || /^[.,;:!?)\]]{1,3}/.exec(tailSrc));
           if (gm && !/''|--/.test(gm[0])) after = gm[0];
           if (after && thmClosePos.size) {
             for (let k = 0; k < after.length; k++) {
