@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.6
+
+- **Git diff alignment fix (blank-line anchors)**: stopped blank-only lines from anchoring
+  line-level hunk splits in `textDiff()`. Splitting a paragraph with a blank line while the
+  following paragraph is also edited now renders a clean `¶` paragraph split instead of deleting
+  and re-inserting the moved sentence, and inserting a multi-paragraph block above an edited
+  paragraph keeps the moved paragraph aligned instead of shredding it against unrelated lines.
+- **Git diff highlighting right after inline math**: tightened inline-math trailing punctuation
+  gluing so words or bracketed notes inserted immediately after punctuation (e.g.
+  `($c = 100$).[note ...]`) are never swallowed into the math widget, and marked inline replace
+  widgets partially overlapped by insertions so glued punctuation edits are never silently unstyled.
+- **State-colored toolbar icons (Git diff & Raw source)**: the Git diff and Raw source (`</>`)
+  editor title buttons stay monochrome gray when inactive and switch to colorful theme-aware SVG
+  icons when active (green/red diff panes when showing changes, blue/purple `</>` when viewing raw
+  source), leaving the other toolbar buttons unchanged.
+
 ## 0.9.5
 
 - **Editor, table & scrollbar fixes**:
