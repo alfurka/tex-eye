@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.5
+
+- **Editor, table & scrollbar fixes**:
+  - Preserved in-progress table cell edits on `Cmd/Ctrl+S` save, source-mode toggle, tab switch, and viewport unmount; guarded overflowing table scrollbars against accidental cell edits and preserved horizontal `scrollLeft` across cell commits.
+  - Prevented overflowing live-preview (`tv-preview`) scrollbar drags from collapsing source mid-drag and kept the selection guard armed while dragging.
+  - Fixed inline math punctuation gluing corrupting `**$x$**` / `[$x$](url)` in Markdown, fixed `Decoration.mark` wrappers around inline math, and made clicks on glued inline math (`($x$)`, right half of `$x$.`) reveal source cleanly.
+  - Stopped `closeBrackets` from corrupting escaped LaTeX delimiters (`\$`, `\{`, `\(`, `\[`); fixed `Mod-i` on `**bold**` in Markdown and guarded `smartEnter` inside fenced code blocks, frontmatter, spaced HRs, and LaTeX `%` comments.
+  - Fixed Markdown table top heavy booktabs rules (`th`), `</>` vs pill overlap on wide/small-font tables, edge-header clearing on pipe-less tables, `Cmd/Ctrl+click` on links (`https://`, `mailto:`, `#heading`) inside tables, and right-click/keyboard behavior on task checkboxes and TikZ diagrams.
+- **LaTeX, Markdown & autocomplete fixes**:
+  - Fixed `\renewcommand` 0-arg KaTeX aliases (`\hat` → `\widehat`, `\vec` → `\mathbf`), forward-referencing macros, and custom/mixed `xcolor` colors inside parameterized math macros.
+  - Fixed nested environments inside `tabular` cells, nested `$...$` inside `\text{...}`, `\verb|\end{...}|` environment closing, `%` comments inside `\cite`/`\cref`/`\label`, Markdown emphasis/links skipping `$...$`, `| - | - |` separators, and backtick code spans inside `$` currency text.
+  - Filtered Markdown math autocomplete to math-valid commands (guarding closing `\)`/`\]`), added final `${}` tabstops with `Tab` accept and duplicate-brace prevention, broadened BibLaTeX `\cite` variants, and added `.aux` fallback for `\ref` details.
+- **Git diff, multi-file projects & Windows fixes**:
+  - Fixed missing margin bars on paragraph splits, fixed `data-bar-chg` on deleted-block bars, prevented reverting a modified line/block from sweeping adjacent standalone block deletions, fixed dual line-number duplication on mid-line multi-line inserts / EOF newlines, and preserved nested Markdown deleted list indentation.
+  - Fixed multi-file subfiles resolving root-relative figures and watching `rootDir` (plus case-insensitive asset extensions, Markdown percent-encoded/fragment image URLs, and `latex-workshop.latex.auxDir`).
+  - Fixed Windows `%RELATIVE_DIR%` root fallback, `winQuote` escaping, case-insensitive `lib/project.js` / `.git` watcher deduplication, `git.path` array lookup, `dubious ownership` reporting, cross-panel edit queue serialization, and `buildCommand` queue draining.
+  - Fixed keybinding focus guards (`Ctrl+Alt+B`, `Alt+F5`), High Contrast Light detection, `.tv-math-tip` / search close button / missing-figure theming, and 3+ equal subfigure row wrapping.
+- **Performance, security & CI**:
+  - Fixed `removedCache` 0% hit rate across keystrokes, eliminated full-chapter preamble re-parsing in child `.tex` files, linearized `tabularModel()` from $O((RC)^2)$ to $O(RC)$, cleared detached DOM refs in `MathWidget`/`HtmlWidget`, prevented unbundled TikZ fonts from killing the WASM worker, narrowed webview CSP `script-src`, and split `release.yml` into least-privilege jobs.
+
 ## 0.9.4
 
 - **Markdown table row & column controls (hover/focus pills)**: hovering a header cell or editing a
