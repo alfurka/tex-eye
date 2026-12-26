@@ -67,7 +67,10 @@ export default async function (t) {
 
   // the figure: two subfigures in one row, one figure number, unnumbered notes
   await t.scrollTo('\\begin{figure}[t]', 'start');
-  await t.waitFor(async () => (await page.$$('.tv-subrow .tv-subcell img')).length === 2, 15000);
+  const loadedSubfigs = await t.waitFor(async () => (await page.$$('.tv-subrow .tv-subcell img')).length === 2, 15000);
+  t.assert(loadedSubfigs, 'both subfigure images loaded');
+  const figState = await t.state();
+  t.assert(figState.figureErrors.length === 0, 'no figure errors: ' + figState.figureErrors.join('; '));
   const row = await page.$eval('.tv-subrow', (e) => {
     const r = [...e.querySelectorAll('.tv-subcell')].map((c) => c.getBoundingClientRect());
     return { n: r.length, sideBySide: r.length === 2 && r[1].left >= r[0].right - 1 && Math.abs(r[0].top - r[1].top) < 40 };

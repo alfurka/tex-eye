@@ -356,3 +356,73 @@ test('textDiff with zero budget returns valid changes with byte-identical gaps',
   }
   assert.equal(a.slice(pa), b.slice(pb));
 });
+
+test('paragraph split gets mod margin bar; trailing append does not mark unchanged last line mod', () => {
+  // Paragraph split: blank-line insertion at end of line 1 must still mark a margin bar ('mod').
+  const splitMap = changedLines(state('Alpha. Beta.\n', 'Alpha.\n\nBeta.\n'));
+  assert.equal(splitMap.get(1), 'mod');
+
+  // Trailing append (`\nNew`) after an unchanged last line must mark only the appended line as 'add'.
+  const appMap = changedLines(state('First.\nSecond.', 'First.\nSecond.\nAdded.'));
+  assert.equal(appMap.get(2), undefined);
+  assert.equal(appMap.get(3), 'add');
+});
+
+test('oldLineFor stays monotonic on mid-line multi-line insert and trailing EOF newline', () => {
+  const cases = [
+    ['mid-line multi-line insert', 'alpha beta\ngamma\n', 'alpha\ninserted1\ninserted2\nbeta\ngamma\n'],
+    ['trailing EOF newline', 'line one\nline two', 'line one\nline two\n'],
+    ['trailing EOF newline + added line', 'line one\nline two', 'line one\nline two\nline three\n'],
+  ];
+  for (const [label, before, after] of cases) {
+    const s = state(before, after), d = s.field(diffField);
+    const cur = { ci: 0, delta: 0 };
+    let prev = 0;
+    for (let n = 1; n <= s.doc.lines; n++) {
+      const line = s.doc.line(n);
+      const mapped = oldLineFor(d, s.doc, line, cur);
+      assert.equal(mapped, oldLineFor(d, s.doc, line), `${label} line ${n}: cursor parity`);
+      if (mapped != null) {
+        assert.ok(mapped > prev, `${label} line ${n}: expected > ${prev}, got ${mapped}`);
+        prev = mapped;
+      }
+    }
+  }
+});
+
+test('blockDels are not swept by changesInRange/revertChange, and nested MD deleted list item keeps indentation', async () => {
+  const { changes } = await import('../src/webview/changes.js');
+  const { focusField, externalField, modeField, parseField, decoField } = await import('../src/webview/decorate.js');
+
+  // Deleting an \item right above a modified line: reverting the modified line must leave the deleted \item deleted.
+  const before = '\\begin{itemize}\n\\item First removed bullet point.\n\\item The second bullet keeps most words old.\n\\end{itemize}\n';
+  const after = '\\begin{itemize}\n\\item The second bullet keeps most words new.\n\\end{itemize}\n';
+  let st = EditorState.create({
+    doc: after,
+    extensions: [focusField, externalField, modeField, parseField, decoField, changes],
+  }).update({ effects: setDiffBase.of(before) }).state;
+  assert.equal(st.field(changes[1]).blockDels.size, 1, 'deleted item must be classified as a standalone blockDel');
+  const modLinePos = after.indexOf('second');
+  st = st.update({ selection: { anchor: modLinePos } }).state;
+  const view = { get state() { return st; }, dispatch(tr) { st = st.update(tr).state; }, focus() {} };
+  assert.equal(revertChange(view), true);
+  assert.equal(st.doc.toString(), '\\begin{itemize}\n\\item The second bullet keeps most words old.\n\\end{itemize}\n');
+
+  // Nested Markdown deleted list item preserves its `--tv-indent:2` in the block deletion widget HTML.
+  const mdBefore = '- Parent\n  - Nested removed\n- Next\n';
+  const mdAfter = '- Parent\n- Next\n';
+  const mdSt = EditorState.create({
+    doc: mdAfter,
+    extensions: [focusField, externalField, modeField.init(() => ({ source: false, preambleOpen: false, lang: 'md' })), parseField, decoField, changes],
+  }).update({ effects: setDiffBase.of(mdBefore) }).state;
+  const blockWidgets = [];
+  const decoSet = mdSt.field(changes[1]).deco;
+  const it = decoSet.iter();
+  while (it.value) {
+    if (it.value.spec?.widget?.block) blockWidgets.push(it.value.spec.widget);
+    it.next();
+  }
+  assert.equal(blockWidgets.length, 1);
+  assert.match(blockWidgets[0].html, /--tv-indent:2/);
+  assert.match(blockWidgets[0].html, /Nested removed/);
+});

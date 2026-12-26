@@ -286,3 +286,49 @@ test('release-notes.awk handles fenced ## lines, trailing space, and parenthetic
   assert.match(execFileSync('awk', ['-v', 'v=0.7.9', '-f', script], { input: sample, encoding: 'utf8' }), /- trailing ws/);
   assert.equal(execFileSync('awk', ['-v', 'v=9.9.9', '-f', script], { input: sample, encoding: 'utf8' }).trim(), '');
 });
+
+test('FigureWidget falls back to rootBaseUri and sub=true skips measuredHeights recording', () => withMocks(async () => {
+  const seen = [];
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.Image = class {
+    set src(url) {
+      seen.push(url);
+      queueMicrotask(() => {
+        if (url === '/proj/fig.png') { this.naturalWidth = 600; this.naturalHeight = 300; this.onload?.(); }
+        else this.onerror?.();
+      });
+    }
+  };
+  const measureCalls = [];
+  const view = {
+    requestMeasure(arg) {
+      measureCalls.push(arg);
+      if (arg && arg.read) arg.read();
+    },
+  };
+
+  // Child .tex in /proj/sections falls back to rootBaseUri /proj when local path fails.
+  const subW = new FigureWidget('fig.png', '', '/proj/sections', [], 0, true, '/proj', true);
+  const el = subW.toDOM(view);
+  el.offsetHeight = 123;
+  await tick();
+  await tick();
+  assert.deepEqual(seen, ['/proj/sections/fig.png', '/proj/fig.png']);
+  assert.equal(el.children[0].src, '/proj/fig.png');
+  // sub=true must pass undefined to requestMeasure (never recording a subfigure's height into measuredHeights).
+  assert.equal(measureCalls.length, 1);
+  assert.equal(measureCalls[0], undefined);
+
+  // A subsequent cached sub=true toDOM also avoids recording measuredHeights; non-sub block widget records normally.
+  measureCalls.length = 0;
+  subW.toDOM(view);
+  assert.equal(measureCalls.length, 0);
+
+  const blockW = new FigureWidget('fig.png', '', '/proj/sections', [], 0, true, '/proj', false);
+  const bEl = blockW.toDOM(view);
+  bEl.offsetHeight = 345;
+  assert.equal(measureCalls.length, 1);
+  assert.ok(measureCalls[0] && typeof measureCalls[0].read === 'function');
+  measureCalls[0].read();
+  assert.equal(blockW.estimatedHeight, 345);
+}));

@@ -9,7 +9,7 @@
 import { StateField, StateEffect, Text } from '@codemirror/state';
 import { Decoration, WidgetType, EditorView, ViewPlugin, layer, BlockType, showTooltip } from '@codemirror/view';
 import { decoField, parseField, focusField, externalField, modeField, HIDE_INLINE } from './decorate.js';
-import { texToHtml, esc } from './render.js';
+import { texToHtml, esc, renderGen } from './render.js';
 import { textDiff } from './textdiff.js';
 
 export const setDiffBase = StateEffect.define();    // the committed text; null when there is none or the view is off
@@ -137,7 +137,9 @@ export function wholeWords(changes, a, b) {
 
 const lists = new WeakMap();
 const lineMaps = new WeakMap();
-const removedCache = new WeakMap();
+const REMOVED_CACHE_MAX = 500;
+const removedCache = new Map();
+let removedCacheSig = null;
 /** [from, to) of a text with the white space around it: one line break does not tell whether a blank line stands there. */
 function spaceAround(text, from, to) {
   const lo = Math.max(0, from - 80), s = text.sliceString(lo, Math.min(text.length, to + 80));
@@ -196,6 +198,25 @@ export function oldLineFor(diff, doc, line, cursor) {
   if (!diff || !diff.base || diff.base.length === 0) return null;
   const base = diff.base, chs = diff.changes;
   let i = cursor ? cursor.ci : 0, delta = cursor ? cursor.delta : 0;
+  const mapBase = (posA, refPosB, refLineNum) => {
+    const bl = base.lineAt(Math.max(0, Math.min(base.length, posA)));
+    if (posA > bl.from && i > 0) {
+      const prev = chs[i - 1];
+      if (prev.toB === refPosB && prev.fromB < refPosB) {
+        if (prev.fromA === prev.toA) return null;
+        const docStartLine = doc.lineAt(prev.fromB);
+        const baseStart = base.lineAt(Math.min(prev.fromA, base.length)).number;
+        if (prev.fromB > docStartLine.from) {
+          const prevMapped = oldLineFor(diff, doc, docStartLine);
+          if (prevMapped != null && prevMapped >= bl.number) return null;
+          if (refLineNum - 1 > docStartLine.number && baseStart < bl.number && baseStart + (refLineNum - 1 - docStartLine.number) >= bl.number) return null;
+        } else if (baseStart + (refLineNum - 1 - docStartLine.number) >= bl.number) {
+          return null;
+        }
+      }
+    }
+    return bl.number;
+  };
   for (; i < chs.length; i++) {
     const c = chs[i];
     if (c.toB < line.from || (c.toB === line.from && (c.fromB < line.from || c.toA > c.fromA))) {
@@ -203,24 +224,23 @@ export function oldLineFor(diff, doc, line, cursor) {
       continue;
     }
     if (cursor) { cursor.ci = i; cursor.delta = delta; }
-    if (c.fromB > line.from) {
-      const posA = Math.max(0, Math.min(base.length, line.from - delta));
-      return base.lineAt(posA).number;
-    }
+    if (c.fromB > line.from) return mapBase(line.from - delta, line.from, line.number);
     // c.fromB <= line.from <= c.toB
     if (c.fromA === c.toA) {
       if (line.to <= c.toB && (line.to < c.toB || line.from > c.fromB)) return null;
-      return base.lineAt(Math.min(c.fromA, base.length)).number;
+      if (line.from > c.fromB && c.fromB > doc.lineAt(c.fromB).from) return null;
+      const refLine = line.from === c.fromB ? line.number : doc.lineAt(c.fromB).number;
+      return mapBase(c.fromA, c.fromB, refLine);
     }
     const baseStart = base.lineAt(Math.min(c.fromA, base.length)).number;
     const baseEnd = base.lineAt(Math.min(Math.max(c.fromA, c.toA - 1), base.length)).number;
     const docStart = doc.lineAt(c.fromB).number;
-    const mapped = baseStart + (line.number - docStart);
+    const start = mapBase(c.fromA, c.fromB, docStart) == null ? baseStart + 1 : baseStart;
+    const mapped = start + (line.number - docStart);
     return mapped <= baseEnd ? mapped : null;
   }
   if (cursor) { cursor.ci = i; cursor.delta = delta; }
-  const posA = Math.max(0, Math.min(base.length, line.from - delta));
-  return base.lineAt(posA).number;
+  return mapBase(line.from - delta, line.from, line.number);
 }
 
 /**
@@ -235,10 +255,14 @@ export function changedLines(state) {
   out = new Map();
   const doc = state.doc;
   for (const c of changeList(state)) {
-    const a = doc.lineAt(c.from), b = c.to > c.from ? doc.lineAt(c.to - 1) : a;      // an added stretch that ends with a line break stops there
+    let a = doc.lineAt(c.from);
+    if (c.to > c.from && !c.para && c.del === '' && c.ins.startsWith('\n') && c.from === a.to) {
+      a = doc.lineAt(c.from + 1);
+    }
+    const b = c.to > c.from ? doc.lineAt(c.to - 1) : a;      // an added stretch that ends with a line break stops there
     for (let n = a.number; n <= b.number; n++) {
       const line = n === a.number ? a : n === b.number ? b : doc.line(n);
-      if (a !== b && BLANK.test(line.text)) continue;        // the blank lines of a stretch that was added: nothing to stand beside
+      if (a.number !== b.number && BLANK.test(line.text)) continue;        // the blank lines of a stretch that was added: nothing to stand beside
       const pre = c.from > line.from ? doc.sliceString(line.from, Math.min(c.from, line.to)) : '';
       const post = c.to < line.to ? doc.sliceString(Math.max(c.to, line.from), line.to) : '';
       const kind = c.para ? 'mod' : BLANK.test(c.del) && BLANK.test(pre) && BLANK.test(post) ? 'add' : BLANK.test(c.ins) && c.del.includes('\n') ? 'del' : 'mod';
@@ -310,26 +334,29 @@ export function removedHtml(text, ctx) {
   return esc(t);
 }
 
-function cachedRemovedHtml(text, ctx) {
-  if (!ctx || typeof ctx !== 'object') return removedHtml(text, ctx);
-  let byText = removedCache.get(ctx);
-  if (!byText) removedCache.set(ctx, byText = new Map());
-  let html = byText.get(text);
+function cachedRemovedHtml(text, ctx, sig) {
+  if (sig !== removedCacheSig) {
+    removedCache.clear();
+    removedCacheSig = sig;
+  }
+  let html = removedCache.get(text);
   if (html === undefined) {
     html = removedHtml(text, ctx);
-    byText.set(text, html);
+    if (removedCache.size >= REMOVED_CACHE_MAX) removedCache.delete(removedCache.keys().next().value);
+    removedCache.set(text, html);
   }
   return html;
 }
 
 /** Format a whole-line deleted chunk as block lines (preserving paragraphs and list bullets). */
-function removedBlockHtml(text, ctx, indent, isSource) {
+function removedBlockHtml(text, ctx, indent, isSource, sig) {
   const wrap = (html, cls = 'tv-del-line', style = '') => `<div class="${cls}"${style}><span class="tv-del-text">${html}</span></div>`;
   if (isSource || text.length > 4000 || /\\(begin|end)\b/.test(text)) {
-    return wrap(cachedRemovedHtml(text, ctx));
+    return wrap(cachedRemovedHtml(text, ctx, sig));
   }
   const md = !!(ctx && ctx.lang === 'md');
-  const paras = text.trim().split(/\r?\n[ \t]*\r?\n/);
+  const trimmed = text.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '');
+  const paras = trimmed.split(/\r?\n[ \t]*\r?\n/);
   const rows = [];
   for (let pi = 0; pi < paras.length; pi++) {
     const items = paras[pi].split(md ? /(?=\r?\n[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/ : /(?=\r?\n[ \t]*\\item(?:\b|\[))/);
@@ -344,7 +371,7 @@ function removedBlockHtml(text, ctx, indent, isSource) {
           const rowIndent = Math.floor(m[1].replace(/\t/g, '  ').length / 2) + 1;
           const bullet = m[3] ? esc(m[3]) : ['•', '–', '∗', '·'][(rowIndent - 1) % 4];
           const rest = raw.slice(m[0].length).trim();
-          const body = rest ? cachedRemovedHtml(rest, ctx) : '';
+          const body = rest ? cachedRemovedHtml(rest, ctx, sig) : '';
           rows.push(`<div class="tv-del-line tv-li-first${paraCls}" style="--tv-indent:${rowIndent}"><span class="tv-bullet">${bullet}</span><span class="tv-del-text">${body}</span></div>`);
           continue;
         }
@@ -354,17 +381,17 @@ function removedBlockHtml(text, ctx, indent, isSource) {
           const custom = m[1] !== undefined;
           const bullet = custom ? texToHtml(m[1], ctx) : '•';
           const rest = piece.slice(m[0].length);
-          const body = rest ? cachedRemovedHtml(rest, ctx) : '';
+          const body = rest ? cachedRemovedHtml(rest, ctx, sig) : '';
           const rowIndent = Math.max(1, indent);
           rows.push(`<div class="tv-del-line tv-li-first${paraCls}" style="--tv-indent:${rowIndent}"><span class="tv-bullet${custom ? ' tv-bullet-custom' : ''}">${bullet}</span><span class="tv-del-text">${body}</span></div>`);
           continue;
         }
       }
       const style = indent ? ` style="--tv-indent:${indent}"` : '';
-      rows.push(wrap(cachedRemovedHtml(piece, ctx), 'tv-del-line' + paraCls, style));
+      rows.push(wrap(cachedRemovedHtml(piece, ctx, sig), 'tv-del-line' + paraCls, style));
     }
   }
-  return rows.length ? rows.join('') : wrap(cachedRemovedHtml(text, ctx));
+  return rows.length ? rows.join('') : wrap(cachedRemovedHtml(text, ctx, sig));
 }
 
 class Removed extends WidgetType {
@@ -425,17 +452,20 @@ function ownerSpan(tokens, from, to) {
 /** Build both the inline decorations and the revertible change groups for `state`. */
 function buildDecoAndGroups(state) {
   const list = changeList(state);
-  if (!list.length) return { deco: Decoration.none, groups: [], blockDelOnly: new Set() };
+  if (!list.length) return { deco: Decoration.none, groups: [], blockDelOnly: new Set(), blockDels: new Set() };
   const doc = state.doc;
   const page = state.field(decoField, false) || Decoration.none;
   const parsed = state.field(parseField, false);
+  const ext = state.field(externalField, false);
   const isSource = !!(state.field(modeField, false)?.source);
   const ctx = parsed ? parsed.ctx : {};
+  const ctxSig = `${ctx.lang || 'tex'}\0${parsed ? parsed.pre.macroMetaSig : ''}\0${parsed ? parsed.labelSig : ''}\0${parsed && parsed.sc ? parsed.sc.meta.colorSig || '' : ''}\0${renderGen}\0${ext ? ext.gen : 0}`;
   const tokens = parsed ? parsed.sc.tokens : null;
   const out = [];
   const groups = [];                         // index -> { from, to, anchor, changes, summary }
   const marked = new Map();                  // "from,to" -> { f, t, say: [], changes: [], gi }
   const blockDelLines = new Set();
+  const blockDels = new Set();
   const nonBlockLines = new Set();
   const markNonBlock = (from, to) => {
     const a = doc.lineAt(from).number, b = to > from ? doc.lineAt(to - 1).number : a;
@@ -499,7 +529,7 @@ function buildDecoAndGroups(state) {
     groups.push({ from: c.from, to: c.to, anchor: c.from, changes: [c], summary: '' });
     if (c.para) {       // the words are the same; the paragraphs are not
       markNonBlock(c.from, c.to);
-      out.push(Decoration.widget({ widget: c.para === 'split' ? new Break(gi) : new Removed(cachedRemovedHtml('\n\n', ctx), false, gi), side: -1 }).range(c.from));
+      out.push(Decoration.widget({ widget: c.para === 'split' ? new Break(gi) : new Removed(cachedRemovedHtml('\n\n', ctx, ctxSig), false, gi), side: -1 }).range(c.from));
       continue;
     }
     const hasIns = c.to > c.from && !BLANK.test(c.ins);
@@ -512,8 +542,9 @@ function buildDecoAndGroups(state) {
         const listDepth = !isSource && parsed && parsed.pre
           ? parsed.pre.listRanges.reduce((d, r) => d + (c.from > r[0] && c.from < r[1] ? 1 : 0), 0)
           : 0;
-        out.push(Decoration.widget({ widget: new Removed(removedBlockHtml(c.del, ctx, listDepth, isSource), false, gi, true), side: blockSide, block: true }).range(c.from));
+        out.push(Decoration.widget({ widget: new Removed(removedBlockHtml(c.del, ctx, listDepth, isSource, ctxSig), false, gi, true), side: blockSide, block: true }).range(c.from));
         blockDelLines.add(line.number);
+        blockDels.add(c);
         continue;
       }
     }
@@ -521,7 +552,7 @@ function buildDecoAndGroups(state) {
     // CodeMirror puts a cm-widgetBuffer between <del> and <ins>, so the gap lives on <del> itself
     if (!BLANK.test(c.del)) {
       const sep = hasIns && !/\s$/.test(c.del) && !/^\s/.test(c.ins);
-      out.push(Decoration.widget({ widget: new Removed(cachedRemovedHtml(c.del, ctx), sep, gi), side: -1 }).range(c.from));
+      out.push(Decoration.widget({ widget: new Removed(cachedRemovedHtml(c.del, ctx, ctxSig), sep, gi), side: -1 }).range(c.from));
     }
     if (hasIns) {
       // inclusive, to open before whatever starts at the same place: a formula that is new as a whole is then inside the mark
@@ -536,7 +567,7 @@ function buildDecoAndGroups(state) {
   }
   const blockDelOnly = new Set();
   for (const n of blockDelLines) if (!nonBlockLines.has(n)) blockDelOnly.add(n);
-  return { deco: Decoration.set(out, true), groups, blockDelOnly };
+  return { deco: Decoration.set(out, true), groups, blockDelOnly, blockDels };
 }
 
 const changesDeco = StateField.define({
@@ -565,8 +596,8 @@ class Bar {
     el.title = 'Click to review or revert this change';
     el.dataset.from = String(this.from);
     el.dataset.to = String(this.to);
-    if (this.chg >= 0) el.dataset.chg = String(this.chg);
-    else delete el.dataset.chg;
+    if (this.chg >= 0) el.dataset.barChg = String(this.chg);
+    else delete el.dataset.barChg;
     el.style.left = this.x + 'px';
     el.style.top = this.y + 'px';
     el.style.height = this.h + 'px';
@@ -653,10 +684,11 @@ const barLayer = layer({
 
 // ------------------------------------------------------------------ per-change Revert popover
 
-/** Collect all changes in `changeList(state)` that overlap [from, to]. */
+/** Collect all changes in `changeList(state)` that overlap [from, to], excluding standalone block deletions. */
 function changesInRange(state, from, to) {
   const list = changeList(state);
-  return list.filter((c) => (c.to > c.from
+  const blockDels = state.field(changesDeco, false)?.blockDels;
+  return list.filter((c) => !(blockDels && blockDels.has(c)) && (c.to > c.from
     ? (c.from <= to && c.to > from)
     : (c.from >= from && c.from <= to)));
 }

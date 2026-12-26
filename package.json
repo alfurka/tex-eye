@@ -36,10 +36,11 @@
   "main": "./extension.js",
   "scripts": {
     "build": "node build.mjs",
+    "vscode:prepublish": "npm run build",
     "package": "node build.mjs && vsce package --no-dependencies -o tex-eye.vsix",
     "install-local": "npm run package && code --install-extension tex-eye.vsix --force",
     "pretest": "node build.mjs",
-    "test": "node --test test/scan.test.mjs test/flow.test.mjs test/color.test.mjs test/table.test.mjs test/build.test.mjs test/project.test.mjs test/tikz.test.mjs test/git.test.mjs test/host.test.mjs test/deco.test.mjs test/complete.test.mjs test/markdown.test.mjs test/changes.test.mjs test/figures.test.mjs && node test/shot.mjs examples/demo.tex .shots test/demo.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/paper.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/lines.scenario.mjs && node test/shot.mjs examples/demo.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs test/changes.tex .shots test/changes.scenario.mjs && node test/shot.mjs test/cells.tex .shots test/cells.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz-changes.scenario.mjs && node test/shot.mjs test/markdown.md .shots test/markdown.scenario.mjs && node test/shot.mjs test/tikz.tex .shots test/tikz.scenario.mjs && node test/shot.mjs test/tikz-engine.tex .shots test/tikz-engine.scenario.mjs",
+    "test": "node --test \"test/*.test.mjs\" && node test/shot.mjs examples/demo.tex .shots test/demo.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/paper.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/lines.scenario.mjs && node test/shot.mjs examples/demo.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz.scenario.mjs && node test/shot.mjs test/changes.tex .shots test/changes.scenario.mjs && node test/shot.mjs test/cells.tex .shots test/cells.scenario.mjs && node test/shot.mjs examples/paper.tex .shots test/fuzz-changes.scenario.mjs && node test/shot.mjs test/markdown.md .shots test/markdown.scenario.mjs && node test/shot.mjs test/tikz.tex .shots test/tikz.scenario.mjs && node test/shot.mjs test/tikz-engine.tex .shots test/tikz-engine.scenario.mjs",
     "test:e2e": "bash test/e2e/run.sh"
   },
   "contributes": {
@@ -224,17 +225,17 @@
         "command": "texEye.build",
         "key": "ctrl+alt+b",
         "mac": "cmd+alt+b",
-        "when": "activeCustomEditorId == 'texEye.editor'"
+        "when": "activeCustomEditorId == 'texEye.editor' && resourceExtname == .tex && !terminalFocus && !inputFocus"
       },
       {
         "command": "texEye.nextChange",
         "key": "alt+f5",
-        "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
+        "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges && !terminalFocus && !inputFocus"
       },
       {
         "command": "texEye.previousChange",
         "key": "shift+alt+f5",
-        "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges"
+        "when": "activeCustomEditorId == 'texEye.editor' && config.texEye.showChanges && !terminalFocus && !inputFocus"
       }
     ],
     "configuration": {

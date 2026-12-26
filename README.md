@@ -57,7 +57,15 @@ code --install-extension AliFurkanKalay.tex-eye
 
 Or open the [Marketplace page](https://marketplace.visualstudio.com/items?itemName=AliFurkanKalay.tex-eye) / search **TeX Eye** in Extensions.
 
-**Directly from GitHub** (Code - OSS, Cursor, VSCodium, Windsurf, or manual updates):
+**From Open VSX** (Cursor, VSCodium, Windsurf, and other Open VSX editors):
+
+```sh
+cursor --install-extension AliFurkanKalay.tex-eye   # or codium / windsurf
+```
+
+Or open the [Open VSX page](https://open-vsx.org/extension/AliFurkanKalay/tex-eye) / search **TeX Eye** in Extensions.
+
+**Directly from GitHub** (Code - OSS or manual `.vsix` install):
 
 ```sh
 curl -fLO https://github.com/alfurka/tex-eye/releases/latest/download/tex-eye.vsix
@@ -124,7 +132,7 @@ npm run install-local   # build, package, and install into VS Code
 - `npm test` runs the unit tests, headless Chrome renders of the example papers, and edit/diff fuzz tests (needs Chrome/Chromium/Edge and `git`).
 - `npm run test:e2e` runs the macOS VS Code sync tests.
 - `node test/shot.mjs paper.tex out/` renders a `.tex` or `.md` file to screenshots.
-- Pushing a version tag (`npm version patch && git push --follow-tags`) builds `tex-eye.vsix`, creates a GitHub Release, and publishes to the VS Code Marketplace and Open VSX via GitHub Actions.
+- To release, add a `## X.Y.Z` section to [CHANGELOG.md](CHANGELOG.md), commit it, and push a matching version tag (`npm version patch && git push --follow-tags`): GitHub Actions builds `tex-eye.vsix`, creates a GitHub Release from that section, and publishes to the VS Code Marketplace and Open VSX.
 
 ## Credits & License
 

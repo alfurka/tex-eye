@@ -1,9 +1,20 @@
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const req = createRequire(import.meta.url);
+function pkgDir(fromReq, name) {
+  try { return path.dirname(fromReq.resolve(`${name}/package.json`)); } catch {}
+  for (let dir = path.dirname(fromReq.resolve(name)); ; dir = path.dirname(dir)) {
+    const pkg = path.join(dir, 'package.json');
+    if (fs.existsSync(pkg) && JSON.parse(fs.readFileSync(pkg, 'utf8')).name === name) return dir;
+    if (dir === path.dirname(dir)) throw new Error(`Package root not found: ${name}`);
+  }
+}
+
 const media = path.join(root, 'media');
 fs.rmSync(media, { recursive: true, force: true });
 fs.mkdirSync(path.join(media, 'fonts'), { recursive: true });
@@ -24,15 +35,27 @@ await build({
   outfile: path.join(media, 'tikz-render.mjs'),
   bundle: true, format: 'esm', minify: true, target: 'es2022',
 });
-const tikzDist = path.join(root, 'node_modules/@drgrice1/tikzjax/dist');
-for (const file of ['run-tex.js', 'core.dump.gz', 'tex.wasm.gz', 'tex_files', 'fonts']) {
-  fs.cpSync(path.join(tikzDist, file), path.join(media, 'tikz', file), { recursive: true });
+const tikzDir = pkgDir(req, '@drgrice1/tikzjax');
+const tikzDist = path.join(tikzDir, 'dist');
+const tikzOut = path.join(media, 'tikz');
+for (const file of ['core.dump.gz', 'tex.wasm.gz', 'tex_files', 'fonts']) {
+  fs.cpSync(path.join(tikzDist, file), path.join(tikzOut, file), { recursive: true });
 }
+const runTex = fs.readFileSync(path.join(tikzDist, 'run-tex.js'), 'utf8')
+  .replace(/(?:\r?\n)?\/\/# sourceMappingURL=run-tex\.js\.map\s*$/, '\n');
+fs.writeFileSync(path.join(tikzOut, 'run-tex.js'), runTex);
 
-const licenseDir = path.join(media, 'tikz/licenses');
+const threadsDir = pkgDir(req, 'threads');
+const threadsReq = createRequire(path.join(threadsDir, 'package.json'));
+const tikzReq = createRequire(path.join(tikzDir, 'package.json'));
+const licenseDir = path.join(tikzOut, 'licenses');
 fs.cpSync(path.join(root, 'docs/tikz-licenses'), licenseDir, { recursive: true });
-for (const name of ['threads', 'observable-fns', 'pako']) {
-  fs.copyFileSync(path.join(root, 'node_modules', name, 'LICENSE'), path.join(licenseDir, name + '.txt'));
+for (const [name, dir] of [
+  ['threads', threadsDir],
+  ['observable-fns', pkgDir(threadsReq, 'observable-fns')],
+  ['pako', pkgDir(tikzReq, 'pako')],
+]) {
+  fs.copyFileSync(path.join(dir, 'LICENSE'), path.join(licenseDir, name + '.txt'));
 }
 
 const katexDist = path.join(root, 'node_modules/katex/dist');

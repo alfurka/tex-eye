@@ -3,13 +3,13 @@ import { EditorState, EditorSelection, Annotation, ChangeSet, Compartment } from
 import { EditorView, keymap, drawSelection, dropCursor, highlightSpecialChars } from '@codemirror/view';
 import { defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { searchKeymap, search } from '@codemirror/search';
-import { closeBrackets, closeBracketsKeymap, autocompletion, completionKeymap } from '@codemirror/autocomplete';
+import { closeBrackets, closeBracketsKeymap, autocompletion, acceptCompletion } from '@codemirror/autocomplete';
 import { StreamLanguage, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { tags } from '@lezer/highlight';
 import {
   externalField, modeField, parseField, decoField, mathTip, setExternal, setMode, assetsChanged,
-  focusField, setFocus, neutralPos, commitCell, titlePartPos, togglePreamble, clearMeasuredHeights,
+  focusField, setFocus, neutralPos, commitCell, commitOpenCell, titlePartPos, togglePreamble, clearMeasuredHeights,
 } from './decorate.js';
 import { LIST_ENVS } from './latex.js';
 import { figureStats, invalidateAssets, clearFigureHeights } from './figures.js';
@@ -147,7 +147,14 @@ const wrapWith = (cmd) => (v) => {
   const close = isMd ? open : '}';
   const tr = v.state.changeByRange((r) => {
     const before = v.state.sliceDoc(Math.max(0, r.from - open.length), r.from);
-    if (before === open && v.state.sliceDoc(r.to, r.to + close.length) === close) {
+    let wrapped = before === open && v.state.sliceDoc(r.to, r.to + close.length) === close;
+    if (wrapped && isMd && open === '*') {
+      let l = 0, ri = 0;
+      while (r.from - l > 0 && v.state.sliceDoc(r.from - l - 1, r.from - l) === '*') l++;
+      while (r.to + ri < v.state.doc.length && v.state.sliceDoc(r.to + ri, r.to + ri + 1) === '*') ri++;
+      if ((l & 1) === 0 || (ri & 1) === 0) wrapped = false;
+    }
+    if (wrapped) {
       return {
         changes: [{ from: r.from - open.length, to: r.from }, { from: r.to, to: r.to + close.length }],
         range: EditorSelection.range(r.from - open.length, r.to - open.length),
@@ -172,6 +179,11 @@ function smartEnter(v) {
   if (line.text.slice(r.head - line.from).trim() !== '') return false;
   const indent = /^\s*/.exec(line.text)[0];
   if (mode.lang === 'md') {
+    const { sc } = state.field(parseField);
+    if (r.head < sc.bodyFrom) return false;
+    if (sc.tokens.some((t) => (t.type === 'md-codeblock' && t.from < r.head && r.head <= t.to)
+      || (t.type === 'math' && (t.body ? (t.body.from <= r.head && r.head <= t.body.to) : (t.from < r.head && r.head < t.to))))) return false;
+    if (/^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/.test(line.text)) return false;
     const task = /^(\s*[-*+]\s+)\[[ xX]\]\s*(.*)$/.exec(before);
     if (task) {
       if (!task[2].trim()) {
@@ -204,10 +216,11 @@ function smartEnter(v) {
     }
     return false;
   }
+  if (/(?:^|[^\\])(?:\\\\)*%/.test(before)) return false;
   const m = /\\begin\{([^{}]+)\}(?:\[[^\]]*\])?(?:\{[^{}]*\})?\s*$/.exec(before);
   if (m && m[1] !== 'document') {
     const env = m[1];
-    const text = state.doc.toString();
+    const text = state.doc.toString().replace(/((?:^|[^\\])(?:\\\\)*)%[^\r\n]*/gm, '$1');
     const opens = text.split('\\begin{' + env + '}').length - 1;
     const closes = text.split('\\end{' + env + '}').length - 1;
     if (opens <= closes) return false;
@@ -256,9 +269,32 @@ function onMouseDown(e, v) {
     const t = sc.tokens.find((x) => x.type === 'bibitem' && x.key === el.dataset.cite);
     if (t) pos = t.to;
   } else if (el.dataset.input) {
-    post({ type: 'open', path: el.dataset.input });
-    e.preventDefault();
-    return true;
+    const target = el.dataset.input;
+    if (target.startsWith('#')) {
+      let want = target.slice(1);
+      try { want = decodeURIComponent(want); } catch { /* keep raw */ }
+      want = want.toLowerCase();
+      const seen = new Map();
+      for (const t of sc.tokens) {
+        if (t.type !== 'md-heading' || !t.inner) continue;
+        const clean = v.state.sliceDoc(t.inner.from, t.inner.to).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '');
+        const gh = clean.replace(/\s/g, '-');
+        const flat = clean.replace(/\s+/g, '-');
+        const n = seen.get(gh) || 0;
+        seen.set(gh, n + 1);
+        const s1 = n ? `${gh}-${n}` : gh;
+        const s2 = n ? `${flat}-${n}` : flat;
+        if (s1 === want || s2 === want) { pos = t.inner.from; break; }
+      }
+    } else if (/^mailto:/i.test(target)) {
+      post({ type: 'openExternal', url: target });
+      e.preventDefault();
+      return true;
+    } else {
+      post({ type: 'open', path: target });
+      e.preventDefault();
+      return true;
+    }
   }
   if (pos == null) return false;
   e.preventDefault();
@@ -288,7 +324,10 @@ const darkCompartment = new Compartment();
 const linesCompartment = new Compartment();
 let tikzPreview = false;
 let showLines = true;      // texEye.lineNumbers
-const isDark = () => /vscode-dark|vscode-high-contrast(?!-light)/.test(document.body.className) || document.body.dataset.theme === 'dark';
+const isDark = () => {
+  const c = document.body.classList;
+  return c.contains('vscode-dark') || (c.contains('vscode-high-contrast') && !c.contains('vscode-high-contrast-light')) || document.body.dataset.theme === 'dark';
+};
 
 let cursorTimer = null;
 
@@ -303,7 +342,7 @@ function create(msg) {
       EditorView.focusChangeEffect.of((_s, focusing) => setFocus.of(focusing)),
       externalField.init(() => ({
         aux: msg.aux || {}, bib: msg.bib || {}, rootPreamble: msg.rootPreamble || '', inputs: msg.inputs || {},
-        baseUri: msg.baseUri || '', externalPending: !!msg.externalPending, gen: 0, assetGen: 0,
+        baseUri: msg.baseUri || '', rootBaseUri: msg.rootBaseUri || '', externalPending: !!msg.externalPending, gen: 0, assetGen: 0,
       })),
       modeField.init(() => ({ source: !!saved.source, preambleOpen: false, tikzPreview, lang })),
       parseField, decoField, mathTip, changes,
@@ -313,6 +352,15 @@ function create(msg) {
       ...(lang === 'tex' ? [StreamLanguage.define(stex)] : []),
       syntaxHighlighting(highlight),
       EditorState.languageData.of(() => [{ closeBrackets: { brackets: ['(', '[', '{', '$'], before: ')]}:;>$,.' } }]),
+      EditorView.inputHandler.of((v, from, _to, ch, insert) => {
+        if (ch.length !== 1 || !'([{$'.includes(ch)) return false;
+        const line = v.state.doc.lineAt(from);
+        let n = 0;
+        for (let i = from - 1; i >= line.from && line.text.charCodeAt(i - line.from) === 92; i--) n++;
+        if ((n & 1) === 0) return false;
+        v.dispatch(insert());
+        return true;
+      }),
       closeBrackets(),
       autocompletion({ override: [texComplete], icons: false }),
       search({ top: true }),
@@ -320,7 +368,7 @@ function create(msg) {
         { key: 'Mod-b', run: wrapWith('textbf'), stopPropagation: true, preventDefault: true },
         { key: 'Mod-i', run: wrapWith('emph'), stopPropagation: true, preventDefault: true },
         { key: 'Enter', run: smartEnter },
-        ...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...searchKeymap, indentWithTab,
+        ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, { key: 'Tab', run: acceptCompletion }, indentWithTab,
       ]),
       EditorView.editorAttributes.compute([modeField], (s) => ({ class: s.field(modeField).source ? 'tv-source-mode' : 'tv-visual-mode' })),
       darkCompartment.of(EditorView.darkTheme.of(dark)),
@@ -337,7 +385,7 @@ function create(msg) {
       }),
       EditorView.domEventHandlers({
         mousedown: onMouseDown,
-        keydown(e) { if (e.key === 'Meta' || e.key === 'Control') flush(); return false; },
+        keydown(e) { if (e.key === 'Meta' || e.key === 'Control' || ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's')) flush(); return false; },
         blur() { flush(); return false; },
       }),
     ],
@@ -359,6 +407,7 @@ function create(msg) {
 }
 
 function toggleSource() {
+  if (view) commitOpenCell(view);
   const source = !view.state.field(modeField).source;
   view.dispatch({ effects: [setMode.of({ source }), EditorView.scrollIntoView(view.state.selection.main.head, { y: 'center' })] });
   if (vscode) vscode.setState(Object.assign({}, vscode.getState(), { source }));
@@ -481,7 +530,8 @@ applyConfig(window.__TV__ && window.__TV__.config);
 
 // the table widgets talk to the host through the page (edits of \\input files, opening them)
 window.addEventListener('tv-post', (e) => { if (!e.detail) return; if (e.detail.type === 'editInput') flush(); post(e.detail); });
-window.addEventListener('visibilitychange', flush);
-window.addEventListener('pagehide', flush);
+const flushAll = () => { if (view) commitOpenCell(view); flush(); };
+window.addEventListener('visibilitychange', flushAll);
+window.addEventListener('pagehide', flushAll);
 window.__tv = { get view() { return view; }, debugState, flush, toggleSource };
 post({ type: 'ready' });

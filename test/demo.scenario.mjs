@@ -356,6 +356,69 @@ export default async function (t) {
     afterTableScroll.connected && afterTableScroll.scrollLeft > 0 && !afterTableScroll.hasSrc && !afterTableScroll.hasInput,
     `wide .tv-tablewrap.tv-editable scrolls horizontally without opening raw source or cell editor (${JSON.stringify(afterTableScroll)})`,
   );
+
+  // Clicking glued inline math `($x$)` reveals source.
+  await page.evaluate(() => {
+    const v = window.__tv.view, txt = v.state.doc.toString();
+    const at = txt.lastIndexOf('\\end{document}');
+    v.dispatch({
+      changes: { from: at, to: at, insert: '\nGlued math ($x$) and escape probe .\n' },
+      selection: { anchor: txt.indexOf('This is the model of') },
+    });
+  });
+  await t.scrollTo('Glued math ($x$)', 'center');
+  await t.sleep(200);
+  const gluedPt = await page.evaluate(() => {
+    const line = [...document.querySelectorAll('.cm-line')].find((el) => el.textContent.includes('Glued math'));
+    const math = line && line.querySelector('.tv-math');
+    if (!math) return null;
+    const r = math.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  t.assert(!!gluedPt, 'glued inline math ($x$) rendered');
+  if (gluedPt) {
+    await page.mouse.click(gluedPt.x, gluedPt.y);
+    await t.sleep(150);
+    const revealed = await page.evaluate(() => {
+      const line = [...document.querySelectorAll('.cm-line')].find((el) => el.textContent.includes('Glued math'));
+      return line ? line.textContent : '';
+    });
+    t.assert(revealed.includes('($x$)'), `clicking glued inline math ($x$) reveals source (${JSON.stringify(revealed)})`);
+  }
+
+  // Typing `\$` does not auto-close to `\$$`.
+  await t.goto('escape probe .', 'escape probe '.length);
+  await t.sleep(100);
+  await page.keyboard.type('\\$', { delay: 10 });
+  await t.sleep(150);
+  const escapedLine = await page.evaluate(() => {
+    const txt = window.__tv.view.state.doc.toString();
+    const i = txt.indexOf('escape probe ');
+    return txt.slice(i, txt.indexOf('\n', i));
+  });
+  t.assert(escapedLine === 'escape probe \\$.', `typing \\$ does not produce \\$$ (${JSON.stringify(escapedLine)})`);
+
+  // Dark-mode detection: vscode-dark -> dark; vscode-high-contrast + vscode-high-contrast-light -> light; vscode-high-contrast -> dark.
+  const themeCheck = async (cls) => {
+    await page.evaluate((c) => { document.body.className = c; }, cls);
+    await t.sleep(80);
+    return page.evaluate(() => ({
+      cmDark: window.__tv.view.state.facet(window.__tv.view.constructor.darkTheme),
+      scheme: getComputedStyle(document.body).colorScheme,
+    }));
+  };
+  const tDark = await themeCheck('vscode-dark');
+  const tHcLight = await themeCheck('vscode-high-contrast vscode-high-contrast-light');
+  const tHcDark = await themeCheck('vscode-high-contrast');
+  const tLight = await themeCheck('vscode-light');
+  t.assert(
+    tDark.cmDark && tDark.scheme === 'dark'
+      && !tHcLight.cmDark && tHcLight.scheme !== 'dark'
+      && tHcDark.cmDark && tHcDark.scheme === 'dark'
+      && !tLight.cmDark && tLight.scheme !== 'dark',
+    `dark-mode detection toggles cleanly (${JSON.stringify({ tDark, tHcLight, tHcDark, tLight })})`,
+  );
+
   t.assert((await t.state()).errors.length === 0, 'no script errors after horizontal scroll tests');
 }
 

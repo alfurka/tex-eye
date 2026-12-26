@@ -11,6 +11,8 @@ let cache = new Map(), cacheChars = 0;
 const CACHE_MAX = 4000, CACHE_CHARS = 20_000_000;
 export let renderGen = 0; // bumps whenever macros change, so widgets know to re-render
 
+const MISSING_ARG_RE = /Unexpected end of input in a macro argument|Expected group/;
+
 export function setMacros(defs, meta = null) {
   const cSig = !meta ? '' : (meta.colors !== undefined || meta.svgnames !== undefined) ? [meta.colors || null, !!meta.svgnames] : (meta.colorSig || '');
   const sig = JSON.stringify([defs.map((d) => d.tex), cSig]);
@@ -19,26 +21,40 @@ export function setMacros(defs, meta = null) {
   macroSig = sig;
   macros = {};
   const opts = { macros, globalGroup: true, throwOnError: true, strict: 'ignore' };
+  const redefs = [];
   for (const d of defs) {
+    const tex = mathColors(d.tex, /^\{[^{}]*\}\[[1-9]\]/.test(d.tex));
     const was = macros[d.name];
     for (const cmd of ['\\newcommand', '\\renewcommand']) {
       try {
-        katex.renderToString(cmd + d.tex, opts);
-        // What replaces a command KaTeX knows has to run here too: \renewcommand{\epsilon}{\varepsilon}
-        // does. A package's \renewcommand{\small}{\fontsize{9}{11}\selectfont} does not, and with it
-        // every formula that says \small would be an error; then what was there stays.
-        if (cmd === '\\renewcommand') {
-          const n = /^\{[^{}]*\}\[(\d)\]/.exec(d.tex);
-          try {
-            katex.renderToString(d.name + '{x}'.repeat(n ? Number(n[1]) : 0), {
-              macros: Object.assign({}, macros), throwOnError: true, strict: 'ignore',
-            });
-          } catch (e) {
-            if (was === undefined) delete macros[d.name]; else macros[d.name] = was;
-          }
-        }
+        katex.renderToString(cmd + tex, opts);
+        if (cmd === '\\renewcommand') redefs.push({ name: d.name, tex: d.tex, was, def: macros[d.name] });
         break;
       } catch (e) { /* try \renewcommand, else skip this definition */ }
+    }
+  }
+  // What replaces a command KaTeX knows has to run here too: \renewcommand{\epsilon}{\varepsilon}
+  // does. A package's \renewcommand{\small}{\fontsize{9}{11}\selectfont} does not, and with it
+  // every formula that says \small would be an error; then what was there stays.
+  for (let i = redefs.length - 1; i >= 0; i--) {
+    const r = redefs[i];
+    if (macros[r.name] !== r.def) continue;
+    const m = /^\{[^{}]*\}\[(\d)\]/.exec(r.tex);
+    const n = m ? Number(m[1]) : 0;
+    let ok = false;
+    for (let k = n; k <= (n === 0 ? 2 : n); k++) {
+      try {
+        katex.renderToString(r.name + '{x}'.repeat(k), {
+          macros: Object.assign({}, macros), throwOnError: true, strict: 'ignore',
+        });
+        ok = true;
+        break;
+      } catch (e) {
+        if (n > 0 || !MISSING_ARG_RE.test(String(e && e.message || e))) break;
+      }
+    }
+    if (!ok) {
+      if (r.was === undefined) delete macros[r.name]; else macros[r.name] = r.was;
     }
   }
   cache = new Map();
@@ -49,13 +65,13 @@ export function setMacros(defs, meta = null) {
 
 // KaTeX takes CSS colors only: give it the color that an xcolor name, a color of the document's
 // or a mix (red!60!black) stands for.
-const mathColors = (tex) => (tex.includes('color')
+const mathColors = (tex, escapeHash = false) => (tex.includes('color')
   ? tex.replace(/\\(textcolor|color|colorbox)\s*(?:\[([^\]]*)\]\s*)?\{([^{}#]*)\}/g, (m, cmd, model, spec, off, s) => {
     let bs = 0;
     while (off - 1 - bs >= 0 && s[off - 1 - bs] === '\\') bs++;
     if (bs & 1) return m;
     const c = cssColor(spec, model, colorMeta);
-    return c ? `\\${cmd}{${c}}` : m;
+    return c ? `\\${cmd}{${escapeHash ? c.replace('#', '##') : c}}` : m;
   })
   : tex);
 // …and its colors go through --tv-c like the colors of text, so a dark theme can lift them (app.css)
@@ -551,13 +567,31 @@ function expandRows(src, macros) {
   return { text, segs };
 }
 
+/** First index k in segs with segs[k].x1 >= pos (or segs.length). */
+function segIndex(segs, pos, cur = 0) {
+  const n = segs.length;
+  if (cur < n && (cur === 0 || segs[cur - 1].x1 < pos)) {
+    while (cur < n && segs[cur].x1 < pos) cur++;
+    return cur;
+  }
+  let lo = 0, hi = Math.min(cur, n);
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (segs[mid].x1 < pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** Where [a, b) of the written-out copy stands in the source: { from, to, own } or null when it is nowhere a cell could be edited. */
-function sourceOf(x, a, b, raw) {
+function sourceOf(x, a, b, raw, cur = 0) {
   const plain = [], args = [], calls = new Set();
   let inMacroLit = false;
-  for (const g of x.segs) {
+  for (let k = segIndex(x.segs, a, cur); k < x.segs.length; k++) {
+    const g = x.segs[k];
+    if (g.x0 > b) break;
     if (a === b) {
-      if (g.x0 > a || g.x1 < a) continue;
+      if (g.x1 < a) continue;
       if (g.s0 < 0) { if (g.x0 < a && a < g.x1) inMacroLit = true; continue; }
     } else {
       if (g.arg && g.x0 === g.x1 ? (g.x0 < a || g.x0 > b) : (g.x1 <= a || g.x0 >= b)) continue;
@@ -573,7 +607,12 @@ function sourceOf(x, a, b, raw) {
     return { from: g.s0 + Math.max(a, g.x0) - g.x0, to: g.s0 + Math.min(b, g.x1) - g.x0, own: false };
   }
   if (a === b && raw) {
-    const rArgs = x.segs.filter((g) => g.arg && g.x0 >= raw.from && g.x1 <= raw.to);
+    const rArgs = [];
+    for (let k = segIndex(x.segs, raw.from, cur); k < x.segs.length; k++) {
+      const g = x.segs[k];
+      if (g.x0 > raw.to) break;
+      if (g.arg && g.x0 >= raw.from && g.x1 <= raw.to) rArgs.push(g);
+    }
     if (rArgs.length) {
       const g = rArgs[0];
       if (rArgs.some((o) => o.call !== g.call || o.arg !== g.arg)) return null;
@@ -596,9 +635,12 @@ export function tabularModel(src, macros) {
   if (!x) return modelOf(src);
   const model = modelOf(x.text, true);
   if (!model) return null;
+  let cur = 0;
   for (const row of model.rows) {
     for (const c of row.cells) {
-      const at = sourceOf(x, c.from, c.to, c._raw);
+      const raw = c._raw;
+      cur = segIndex(x.segs, raw ? raw.from : c.from, cur);
+      const at = sourceOf(x, c.from, c.to, raw, cur);
       delete c._raw;
       if (!at || !at.own) c.tex = x.text.slice(c.from, c.to);
       if (at && !at.own) {          // the argument without the space around it
@@ -610,7 +652,8 @@ export function tabularModel(src, macros) {
     }
     if (row.end == null) continue;
     // the \\ that ends the row: the table's own, or the macro's; then a row is added after the call, as another call
-    const g = x.segs.find((o) => o.x0 < row.end && row.end <= o.x1);
+    cur = segIndex(x.segs, row.end, cur);
+    const g = cur < x.segs.length && x.segs[cur].x0 < row.end ? x.segs[cur] : null;
     if (g && g.s0 >= 0 && !g.arg) row.end = g.s0 + row.end - g.x0;
     else if (g && g.call) { row.end = g.call.to; row.add = '\\' + g.call.name + '{}'.repeat(g.call.n); }
     else row.end = null;
@@ -620,12 +663,26 @@ export function tabularModel(src, macros) {
 
 function scanMath(src, p, end, close) {
   const dbl = !close && src[p + 1] === '$';
+  let depth = 0, fb = -1;
   for (let q = p + (close || dbl ? 2 : 1); q < end; q++) {
-    if (src[q] === '%') { const nl = src.indexOf('\n', q); if (nl < 0 || nl >= end) return -1; q = nl; }
-    else if (src[q] === '\\') { if (close && src[q + 1] === close) return q + 1; q++; }
-    else if (!close && src[q] === '$' && (!dbl || src[q + 1] === '$')) return q + (dbl ? 1 : 0);
+    const c = src[q];
+    if (c === '%') { const nl = src.indexOf('\n', q); if (nl < 0 || nl >= end) return fb; q = nl; }
+    else if (c === '\\') {
+      if (close && src[q + 1] === close) {
+        if (depth === 0) return q + 1;
+        if (fb < 0) fb = q + 1;
+      }
+      q++;
+    } else if (c === '{') depth++;
+    else if (c === '}') { if (depth > 0) depth--; }
+    else if (!close && c === '$' && (!dbl || src[q + 1] === '$')) {
+      const hit = q + (dbl ? 1 : 0);
+      if (depth === 0) return hit;
+      if (fb < 0) fb = hit;
+      if (dbl) q++;
+    }
   }
-  return -1;
+  return fb;
 }
 
 function modelOf(src, keepRaw = false) {
@@ -653,12 +710,12 @@ function modelOf(src, keepRaw = false) {
 
   // split [i, end) at top-level \\ into rows and at top-level & into cells, keeping offsets
   const raw = [];
-  let depth = 0, cellFrom = i, cur = { cells: [], end: null };
+  let depth = 0, env = 0, cellFrom = i, cur = { cells: [], end: null };
   for (let p = i; p < end; p++) {
     const c = src[p];
     if (c === '%') { const nl = src.indexOf('\n', p); p = nl < 0 || nl >= end ? end : nl; continue; }
     if (c === '\\') {
-      if (src[p + 1] === '\\' && depth === 0) {
+      if (src[p + 1] === '\\' && depth === 0 && env === 0) {
         cur.cells.push({ from: cellFrom, to: p });
         let q = p + 2;
         if (src[q] === '*') q++;
@@ -672,7 +729,9 @@ function modelOf(src, keepRaw = false) {
       }
       const ve = verbEnd(src, p, end);
       if (ve >= 0) { p = ve; continue; }
-      if (src[p + 1] === '(' || src[p + 1] === '[') {
+      if (src.startsWith('\\begin{', p)) env++;
+      else if (src.startsWith('\\end{', p) && env > 0) env--;
+      else if (src[p + 1] === '(' || src[p + 1] === '[') {
         const e = scanMath(src, p, end, src[p + 1] === '(' ? ')' : ']');
         if (e >= 0) { p = e; continue; }
       }
@@ -682,7 +741,7 @@ function modelOf(src, keepRaw = false) {
     if (c === '{') depth++;
     else if (c === '}') { if (depth > 0) depth--; }
     else if (c === '$') { const e = scanMath(src, p, end); if (e >= 0) p = e; }
-    else if (c === '&' && depth === 0) { cur.cells.push({ from: cellFrom, to: p }); cellFrom = p + 1; }
+    else if (c === '&' && depth === 0 && env === 0) { cur.cells.push({ from: cellFrom, to: p }); cellFrom = p + 1; }
   }
   cur.cells.push({ from: cellFrom, to: end });
   raw.push(cur);

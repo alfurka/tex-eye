@@ -94,9 +94,12 @@ const page = await browser.newPage();
 const [vw, vh, vs] = (process.env.TV_VIEWPORT || '980x1250x1.5').split('x').map(Number);
 await page.setViewport({ width: vw, height: vh, deviceScaleFactor: vs });
 const logs = [];
+const bad404s = [];
+const expected404 = (u) => /\/favicon\.ico(?:$|\?)|\/doc\/.*\.(?:pdf|png|jpe?g|svg|gif|webp|bmp)(?:$|\?)|\/media\/tikz\/tex_files\/[^/]+\.gz(?:$|\?)/i.test(u);
 page.on('console', (m) => logs.push(`[${m.type()}] ${m.text()}`));
 page.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}`));
 page.on('requestfailed', (r) => logs.push(`[requestfailed] ${r.url()}`));
+page.on('response', (r) => { if (r.status() === 404 && !expected404(r.url())) bad404s.push(r.url()); });
 await page.evaluateOnNewDocument((t, ext, lang) => { window.__TEX__ = t; window.__EXT__ = ext; window.__LANG__ = lang; }, documentText, external, isMd ? 'md' : 'tex');
 await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle0' });
 await page.waitForFunction(() => window.__tv && window.__tv.view, { timeout: 10000 });
@@ -137,9 +140,15 @@ try {
   console.error('scenario threw: ' + (e && e.stack || e));
   failures++;
 }
+const stateErrors = await api.state().then((s) => s.errors || []).catch(() => []);
 const pageErrors = logs.filter((l) => l.startsWith('[pageerror]'));
-const noise = (l) => l.includes('favicon') || l.includes('404');
+const noise = (l) => l.includes('favicon.ico') || (bad404s.length === 0 && l.includes('status of 404 (Not Found)'));
 if (logs.some((l) => !noise(l))) console.log('--- browser log ---\n' + logs.filter((l) => !noise(l)).join('\n'));
+if (bad404s.length) console.error('--- unexpected 404s ---\n' + bad404s.join('\n'));
+if (stateErrors.length) console.error('--- webview errors ---\n' + stateErrors.join('\n'));
 await browser.close();
 server.close();
-if (failures || pageErrors.length) { console.error(`${failures} failed check(s), ${pageErrors.length} page error(s)`); process.exit(1); }
+if (failures || pageErrors.length || stateErrors.length || bad404s.length) {
+  console.error(`${failures} failed check(s), ${pageErrors.length} page error(s), ${stateErrors.length} webview error(s), ${bad404s.length} unexpected 404(s)`);
+  process.exit(1);
+}

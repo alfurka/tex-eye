@@ -368,3 +368,67 @@ test('cachedTable dynamically invalidates tables with ref-expanding custom macro
   assert.ok(tables2[2].html.includes('2') && !tables2[2].html.includes('>1<'), `subref table updated to 2: ${tables2[2].html}`);
 });
 
+test('CheckboxWidget uses relative offsets in eq(); MathWidget/HtmlWidget destroy() clears dom; SubRowWidget marks sub=true', () => {
+  const mdExts = [focusField, externalField, modeField.init(() => ({ source: false, preambleOpen: false, lang: 'md' })), parseField, decoField];
+  const cbOf = (doc) => widgetsOf(EditorState.create({ doc, extensions: mdExts }))
+    .map((x) => x.widget).find((w) => w.constructor.name === 'CheckboxWidget');
+  const cb1 = cbOf('- [ ] Task\n');
+  const cb2 = cbOf('Inserted header line\n\n- [ ] Task\n');
+  const cb3 = cbOf('- [x] Task\n');
+  assert.ok(cb1 && cb2 && cb3);
+  assert.equal(cb1.eq(cb2), true, 'shifting document offset above checkbox preserves widget equality');
+  assert.equal(cb1.eq(cb3), false, 'checked state change invalidates widget equality');
+
+  // MathWidget and HtmlWidget destroy() clear this.dom so detached nodes are not retained or copied.
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(), className: '', innerHTML: '', isConnected: true,
+      attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {},
+    }),
+  };
+  try {
+    const texSt = EditorState.create({ doc: '\\begin{document}\n$$x + 1$$\n\\end{document}\n', extensions: EXTS });
+    const mathW = widgetsOf(texSt).map((x) => x.widget).find((w) => w instanceof MathWidget && w.display);
+    assert.ok(mathW);
+    const mDom = mathW.toDOM({});
+    assert.equal(mathW.dom, mDom);
+    mathW.destroy(mDom);
+    assert.equal(mathW.dom, null);
+
+    // Focused display math emits a tv-preview HtmlWidget with tv-display class.
+    const focusedSt = EditorState.create({
+      doc: '\\begin{document}\n$$x + 1$$\n\\end{document}\n',
+      selection: { anchor: 20 },
+      extensions: [focusField.init(() => true), externalField, modeField, parseField, decoField],
+    });
+    const htmlW = widgetsOf(focusedSt).map((x) => x.widget).find((w) => w.constructor.name === 'HtmlWidget' && w.cls.includes('tv-display'));
+    assert.ok(htmlW);
+    const hDom = htmlW.toDOM({});
+    assert.equal(htmlW.dom, hDom);
+    htmlW.destroy(hDom);
+    assert.equal(htmlW.dom, null);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+  }
+
+  // SubRowWidget builds child FigureWidgets with sub=true so subfigures do not pollute measuredHeights.
+  const subDoc = [
+    '\\begin{document}',
+    '\\begin{figure}',
+    '\\begin{subfigure}{0.45\\textwidth}',
+    '\\includegraphics{a.png}',
+    '\\end{subfigure}',
+    '\\begin{subfigure}{0.45\\textwidth}',
+    '\\includegraphics{b.png}',
+    '\\end{subfigure}',
+    '\\end{figure}',
+    '\\end{document}',
+  ].join('\n');
+  const subRow = widgetsOf(EditorState.create({ doc: subDoc, extensions: EXTS }))
+    .map((x) => x.widget).find((w) => w.constructor.name === 'SubRowWidget');
+  assert.ok(subRow && subRow.items.length === 2);
+  assert.equal(subRow.items[0].fig.sub, true);
+  assert.equal(subRow.items[1].fig.sub, true);
+});
+

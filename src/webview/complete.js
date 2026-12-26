@@ -1,6 +1,6 @@
 // Completion inside the visual editor: labels after \ref{, keys after \cite{, environment
 // names after \begin{, and the common commands after a backslash.
-import { snippetCompletion } from '@codemirror/autocomplete';
+import { snippetCompletion, insertCompletionText, pickedCompletion } from '@codemirror/autocomplete';
 import { parseField, externalField, modeField } from './decorate.js';
 
 const ENVS = [
@@ -70,9 +70,32 @@ const commandOptions = COMMANDS.map(([name, tail, detail]) => {
   let n = 0;
   const tpl = label + tail
     .replace(/\\#/g, () => '\\${' + (++n) + ':name}')
-    .replace(/#/g, () => '${' + (++n) + '}');
-  return snippetCompletion(tpl, { label, detail, type: 'keyword' });
+    .replace(/#/g, () => '${' + (++n) + '}') + '${}';
+  const opt = snippetCompletion(tpl, { label, detail, type: 'keyword' });
+  const open = tail[0];
+  if (open === '{' || open === '[') {
+    const run = opt.apply;
+    opt.apply = (view, completion, from, to) => {
+      if (view.state.sliceDoc(to, to + 1) === open) {
+        view.dispatch({ ...insertCompletionText(view.state, label, from, to), annotations: pickedCompletion.of(completion) });
+        return;
+      }
+      run(view, completion, from, to);
+    };
+  }
+  return opt;
 });
+const NON_MATH_COMMANDS = new Set([
+  '\\section', '\\subsection', '\\subsubsection', '\\paragraph', '\\textsc',
+  '\\footnote', '\\label', '\\caption',
+  '\\cite', '\\citet', '\\citep', '\\citeauthor', '\\citeyear', '\\textcite', '\\parencite',
+  '\\ref', '\\eqref', '\\cref', '\\Cref', '\\autoref',
+  '\\item', '\\input', '\\includegraphics', '\\bibliography', '\\printbibliography',
+  '\\maketitle', '\\appendix', '\\centering', '\\clearpage', '\\newpage', '\\noindent',
+  '\\toprule', '\\midrule', '\\bottomrule', '\\multicolumn', '\\multirow',
+  '\\usepackage', '\\newcommand', '\\renewcommand',
+]);
+const mathCommandOptions = commandOptions.filter((o) => !NON_MATH_COMMANDS.has(o.label));
 const builtinCommands = new Set(commandOptions.map((o) => o.label));
 
 const bibCache = new WeakMap();
@@ -134,9 +157,9 @@ export function texComplete(context) {
     const m = context.matchBefore(/\\[a-zA-Z]*$/);
     if (!m || isEscaped(context, m.from) || (!context.explicit && m.text.length < 3)) return null;
     const { sc } = st.field(parseField);
-    const inMath = sc.tokens.some((t) => t.type === 'math' && t.from < m.from && m.to <= t.to);
+    const inMath = sc.tokens.some((t) => t.type === 'math' && (t.body ? (t.body.from <= m.from && m.to <= t.body.to) : (t.from < m.from && m.to <= t.to)));
     if (!inMath) return null;
-    return { from: m.from, options: commandOptions, validFor: /^\\[a-zA-Z]*$/ };
+    return { from: m.from, options: mathCommandOptions, validFor: /^\\[a-zA-Z]*$/ };
   }
   const ext = st.field(externalField);
   let m = context.matchBefore(/\\(?:eq|c|C|auto|page|name|v|sub)?ref\*?\{[^{}]*$/);
@@ -146,12 +169,15 @@ export function texComplete(context) {
     let options = base;
     if (num.labels.size) {
       options = [];
-      for (const [k, v] of num.labels) options.push({ label: k, detail: v && v.text != null ? `${v.name || ''} ${v.text}`.trim() : '', type: 'variable' });
+      for (const [k, v] of num.labels) {
+        const txt = v && v.text != null ? v.text : (has(ext.aux, k) ? ext.aux[k] : null);
+        options.push({ label: k, detail: txt != null ? `${(v && v.name) || ''} ${txt}`.trim() : '', type: 'variable' });
+      }
       for (const o of base) if (!num.labels.has(o.label)) options.push(o);
     }
     return { from: argFrom(m), options, validFor: validWithExt(/^(?![ \t])[^{},]*$/, ext.gen) };
   }
-  m = context.matchBefore(/\\(?:[cC]ite[a-zA-Z]*|(?:[tT]ext|[pP]aren|[fF]oot|[aA]uto|no)cite)\*?(?:\[[^\]]*\]){0,2}\{[^{}]*$/);
+  m = context.matchBefore(/\\(?:[cC]ite[a-zA-Z]*|(?:[tT]ext|[pP]aren|[fF]oot|[aA]uto|[fF]ull|[sS]mart|[sS]uper|no)cites?)\*?(?:\[[^\]]*\]){0,2}\{[^{}]*$/);
   if (m && !isEscaped(context, m.from)) {
     const { num } = st.field(parseField);
     const base = bibOptions(ext.bib);

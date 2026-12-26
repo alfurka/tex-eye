@@ -113,8 +113,9 @@ function inLineComment(text, pos) {
   for (let p = text.lastIndexOf('\n', pos - 1) + 1; p < pos; p++) {
     const c = text.charCodeAt(p);
     if (c === 92) {
-      const v = text.charCodeAt(p + 1) === 118 ? skipVerb(text, p, pos) : -1;
-      p = v >= 0 ? v : p + 1;
+      const v = text.charCodeAt(p + 1) === 118 ? skipVerb(text, p, text.length) : -1;
+      if (v >= 0) { if (pos <= v) return true; p = v; }
+      else p++;
     } else if (c === 37) return true;
   }
   return false;
@@ -231,7 +232,7 @@ const BARE_MACRO_RE = /\s*\\[a-zA-Z@]+/y;
 const DEF_HEAD_RE = /\s*(\\[a-zA-Z@]+)\s*((?:#\d)*)\s*\{/y;
 
 function stripComments(s) {
-  return s.replace(COMMENT_LINE_RE, '$1');
+  return s.includes('%') ? s.replace(COMMENT_LINE_RE, '$1') : s;
 }
 
 /** \definecolor{name}{model}{values} or \colorlet{name}{color}, its arguments starting at text[i]: kept in meta.colors. */
@@ -648,11 +649,15 @@ export function scan(text, opts = {}) {
     meta = opts.meta || parsePreamble('');
   } else {
     const d = findDocBegin(text);
-    meta = readPreamble((opts.rootPreamble ? opts.rootPreamble + '\n' : '') + (d >= 0 ? text.slice(0, d) : text));
     if (d >= 0) {
+      meta = readPreamble((opts.rootPreamble ? opts.rootPreamble + '\n' : '') + text.slice(0, d));
       const nl = text.indexOf('\n', d);
       bodyFrom = nl < 0 ? n : nl + 1;
       titleSrc = findTitleSource(text, d);
+    } else if (opts.rootPreamble) {
+      meta = readPreamble(opts.rootPreamble);
+    } else {
+      meta = Object.assign(readPreamble(text), { the: {}, counters: {}, numberWithin: {}, resetWithin: {} });
     }
   }
   const theoremNames = Object.assign({}, DEFAULT_THEOREMS);
@@ -799,28 +804,40 @@ export function scan(text, opts = {}) {
   }
 
   function findDollar(j, dbl) {
+    let depth = 0, fb = -1;
     for (; j < n; j++) {
       const ch = text.charCodeAt(j);
       if (ch === 92) { const c1 = text.charCodeAt(j + 1); if (c1 !== 10 && c1 !== 13) j++; continue; }
-      if (ch === 10 && isBlankLineAfter(text, j, n)) return -1; // paragraph break
-      if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return -1; j = nl - 1; continue; }
-      if (ch === 36 && (!dbl || text.charCodeAt(j + 1) === 36)) return j;
+      if (ch === 10 && isBlankLineAfter(text, j, n)) return fb; // paragraph break
+      if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return fb; j = nl - 1; continue; }
+      if (ch === 123) depth++;
+      else if (ch === 125) { if (depth > 0) depth--; }
+      else if (ch === 36 && (!dbl || text.charCodeAt(j + 1) === 36)) {
+        if (depth === 0) return j;
+        if (fb < 0) fb = j;
+        if (dbl) j++;
+      }
     }
-    return -1;
+    return fb;
   }
 
   function findMathDelim(j, closeCode) {
+    let depth = 0, fb = -1;
     for (; j < n; j++) {
       const ch = text.charCodeAt(j);
-      if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return -1; j = nl - 1; continue; }
-      if (ch === 10 && isBlankLineAfter(text, j, n)) return -1; // paragraph break
+      if (ch === 37) { const nl = text.indexOf('\n', j); if (nl < 0) return fb; j = nl - 1; continue; }
+      if (ch === 10 && isBlankLineAfter(text, j, n)) return fb; // paragraph break
       if (ch === 92) {
         const c1 = text.charCodeAt(j + 1);
-        if (c1 === closeCode) return j;
+        if (c1 === closeCode) {
+          if (depth === 0) return j;
+          if (fb < 0) fb = j;
+        }
         if (c1 !== 10 && c1 !== 13) j++;
-      }
+      } else if (ch === 123) depth++;
+      else if (ch === 125) { if (depth > 0) depth--; }
     }
-    return -1;
+    return fb;
   }
 
   function argCommand(type, name, from, j, extra) {
@@ -942,7 +959,7 @@ export function scan(text, opts = {}) {
     if (REF.has(name)) {
       const a = readReq(text, j);
       if (!a) { push({ type: 'cs', name, from, to: j }); return j; }
-      push({ type: 'ref', name, from, to: a.to, keys: text.slice(a.from + 1, a.to - 1).split(',').map((s) => s.trim()) });
+      push({ type: 'ref', name, from, to: a.to, keys: stripComments(text.slice(a.from + 1, a.to - 1)).split(',').map((s) => s.trim()).filter(Boolean) });
       return a.to;
     }
     if (CITE_RE.test(name)) {
@@ -955,7 +972,7 @@ export function scan(text, opts = {}) {
       const post = o2 ? text.slice(o2.from + 1, o2.to - 1) : o1 ? text.slice(o1.from + 1, o1.to - 1) : '';
       push({
         type: 'cite', name, star, from, to: a.to, pre, post,
-        keys: text.slice(a.from + 1, a.to - 1).split(',').map((s) => s.trim()).filter(Boolean),
+        keys: stripComments(text.slice(a.from + 1, a.to - 1)).split(',').map((s) => s.trim()).filter(Boolean),
         keysFrom: a.from + 1,
       });
       return a.to;
@@ -963,7 +980,7 @@ export function scan(text, opts = {}) {
     if (name === 'label') {
       const a = readReq(text, j);
       if (!a) { push({ type: 'cs', name, from, to: j }); return j; }
-      push({ type: 'label', from, to: a.to, key: text.slice(a.from + 1, a.to - 1).trim() });
+      push({ type: 'label', from, to: a.to, key: stripComments(text.slice(a.from + 1, a.to - 1)).trim() });
       return a.to;
     }
     if (name === 'item') {
@@ -1571,7 +1588,7 @@ const TAG_RE = /\\tag\s*\*?\s*\{/g;
 const ALIGNAT_ARG_RE = /^\s*\{[^{}]*\}/;
 
 function stripLabels(s, into) {
-  return s.includes('\\label') ? s.replace(LABEL_RE, (m, k, off, str) => (isEscaped(str, off) ? m : (into.push(k.trim()), ''))) : s;
+  return s.includes('\\label') ? s.replace(LABEL_RE, (m, k, off, str) => (isEscaped(str, off) ? m : (into.push(stripComments(k).trim()), ''))) : s;
 }
 function stripNonumber(s) {
   return s.includes('\\no') ? s.replace(NONUMBER_RE, (m, off, str) => (isEscaped(str, off) ? m : '')) : s;

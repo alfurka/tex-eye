@@ -397,5 +397,81 @@ export default async function (t) {
     oneColState.thCount === 1 && oneColState.delDisabled,
     `col × becomes disabled when 1 column remains (${JSON.stringify(oneColState)})`,
   );
+
+  // Top heavy border renders on <th> cells (not only <td>).
+  const thBorderTop = await t.page.evaluate(() => {
+    const th = document.querySelector('.tv-tablewrap.tv-md-wrap th');
+    if (!th) return null;
+    const cs = getComputedStyle(th);
+    return { style: cs.borderTopStyle, width: parseFloat(cs.borderTopWidth) };
+  });
+  t.assert(thBorderTop && thBorderTop.style === 'solid' && thBorderTop.width >= 1, `top heavy border renders on <th> (${JSON.stringify(thBorderTop)})`);
+
+  // **$x$** and [$x$](https://example.com) render cleanly without leaking `*` or `(https://...)`.
+  const mdMod = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await t.page.evaluate(() => {
+    const v = window.__tv.view;
+    const end = v.state.doc.length;
+    v.dispatch({
+      changes: { from: end, to: end, insert: '\n\nMath emphasis **$x$** and math link [$x$](https://example.com) here.\n\n**bold**\n\nColA | ColB\n--- | ---\n1 | 2\n' },
+      selection: { anchor: 0 },
+    });
+  });
+  await t.scrollTo('Math emphasis', 'center');
+  await t.sleep(200);
+  const mathWrap = await t.page.evaluate(() => {
+    const line = [...document.querySelectorAll('.cm-line')].find((el) => el.textContent.includes('Math emphasis'));
+    if (!line) return null;
+    return {
+      text: line.textContent,
+      boldKatex: !!line.querySelector('.tv-b .katex'),
+      linkKatex: !!line.querySelector('.tv-link .katex'),
+      leaksStar: line.textContent.includes('*'),
+      leaksUrl: line.textContent.includes('https://example.com'),
+    };
+  });
+  t.assert(
+    mathWrap && mathWrap.boldKatex && mathWrap.linkKatex && !mathWrap.leaksStar && !mathWrap.leaksUrl,
+    `**$x$** and [$x$](https://example.com) render cleanly without leaking delimiters (${JSON.stringify(mathWrap)})`,
+  );
+
+  // Mod-i on **bold** produces ***bold***.
+  await t.page.evaluate(() => {
+    const v = window.__tv.view, txt = v.state.doc.toString();
+    const at = txt.lastIndexOf('**bold**') + 2;
+    v.dispatch({ selection: { anchor: at, head: at + 4 } });
+    v.focus();
+  });
+  await t.page.keyboard.down(mdMod);
+  await t.page.keyboard.press('i');
+  await t.page.keyboard.up(mdMod);
+  await t.sleep(150);
+  const boldItalicDoc = await t.page.evaluate(() => window.__tv.view.state.doc.toString());
+  t.assert(boldItalicDoc.includes('***bold***'), 'Mod-i on **bold** produces ***bold***');
+
+  // Clearing an edge header cell of a pipe-less table preserves column count.
+  await t.scrollTo('ColA | ColB', 'center');
+  await t.sleep(200);
+  await clickCell('th[data-c]', 'ColA');
+  await t.page.keyboard.down(mdMod);
+  await t.page.keyboard.press('a');
+  await t.page.keyboard.up(mdMod);
+  await t.page.keyboard.press('Backspace');
+  await t.page.keyboard.press('Enter');
+  await t.sleep(200);
+  await t.page.keyboard.press('Escape');
+  await t.sleep(100);
+  const bareCols = await t.page.evaluate(() => {
+    const wraps = [...document.querySelectorAll('.tv-tablewrap.tv-md-wrap')];
+    const last = wraps.at(-1);
+    return {
+      thCount: last ? last.querySelectorAll('th[data-c]').length : 0,
+      headers: last ? [...last.querySelectorAll('th[data-c]')].map((el) => el.textContent.trim()) : [],
+    };
+  });
+  t.assert(
+    bareCols.thCount === 2 && bareCols.headers[0] === '' && bareCols.headers[1] === 'ColB',
+    `clearing edge header cell of pipe-less table preserves 2 columns (${JSON.stringify(bareCols)})`,
+  );
 }
 

@@ -9,8 +9,9 @@ import project from '../lib/project.js';
 import { scan } from '../src/webview/latex.js';
 
 /** A project in a fresh directory: files is { 'relative/path': text }. */
-function make(files) {
+function make(t, files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-project-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const rel in files) {
     const p = path.join(dir, rel);
     fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -21,9 +22,9 @@ function make(files) {
 const gather = (dir, name = 'main.tex', opts) => project.gatherExternal(path.join(dir, name), fs.readFileSync(path.join(dir, name), 'utf8'), opts);
 const rel = (dir, files) => files.map((f) => path.relative(dir, f).split(path.sep).join('/'));
 
-test('an \\input in the preamble is followed into the files it names in turn', async () => {
+test('an \\input in the preamble is followed into the files it names in turn', async (t) => {
   const main = '\\documentclass{article}\n\\input{macros/coefficients.tex}\n\\begin{document}\nOur estimate is \\CoefThree{}.\n\\end{document}\n';
-  const dir = make({
+  const dir = make(t, {
     'main.tex': main,
     'macros/coefficients.tex': '% collected by hand\n\\input{macros/reg_coef.txt}\n% \\input{macros/old.txt}\n',
     'macros/reg_coef.txt': '\\newcommand{\\CoefThree}{$0.191$}\n',
@@ -37,9 +38,9 @@ test('an \\input in the preamble is followed into the files it names in turn', a
   assert.ok(!ext.rootPreamble.includes('\\documentclass'), 'the preamble the editor already has is not sent twice');
 });
 
-test('a package kept beside the root file is read: its \\addbibresource and its macros', async () => {
+test('a package kept beside the root file is read: its \\addbibresource and its macros', async (t) => {
   const main = '\\documentclass{article}\n\\usepackage{amsmath, style/references}\n\\usepackage[margin=1in]{geometry}\n\\begin{document}\n\\parencite{author2020} \\journal\n\\printbibliography\n\\end{document}\n';
-  const dir = make({
+  const dir = make(t, {
     'main.tex': main,
     'style/references.sty': '\\ProvidesPackage{style/references}\n\\RequirePackage[style=apa]{biblatex}\n\\RequirePackage{style/names}\n\\addbibresource{reference.bib}\n',
     'style/names.sty': '\\newcommand{\\journal}{Journal of Tests}\n',
@@ -51,8 +52,8 @@ test('a package kept beside the root file is read: its \\addbibresource and its 
   assert.equal(scan(main, { rootPreamble: ext.rootPreamble }).meta.textMacros.journal, 'Journal of Tests');
 });
 
-test('a file stands where TeX reads it; one that pulls itself in is read once', async () => {
-  const dir = make({
+test('a file stands where TeX reads it; one that pulls itself in is read once', async (t) => {
+  const dir = make(t, {
     'main.tex': '\\documentclass{article}\n\\input{a}\n\\begin{document}\n\\who\n\\end{document}\n',
     'a.tex': '\\newcommand{\\who}{first}\n\\input{b}\n\\renewcommand{\\who}{last}\n',
     'b.tex': '\\renewcommand{\\who}{middle}\n\\input{a}\n',
@@ -64,8 +65,8 @@ test('a file stands where TeX reads it; one that pulls itself in is read once', 
   assert.equal(scan('\\begin{document}\n\\who\n', { rootPreamble: ext.rootPreamble }).meta.textMacros.who, 'last');
 });
 
-test('a chapter of a larger document sees what the root file\'s preamble pulls in', async () => {
-  const dir = make({
+test('a chapter of a larger document sees what the root file\'s preamble pulls in', async (t) => {
+  const dir = make(t, {
     'main.tex': '\\documentclass{article}\n\\usepackage{local}\n\\input{macros}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n',
     'local.sty': '\\addbibresource{refs.bib}\n',
     'macros.tex': '\\input{numbers}\n',
@@ -80,8 +81,8 @@ test('a chapter of a larger document sees what the root file\'s preamble pulls i
   assert.equal(ext.bib.key1.y, '1999');
 });
 
-test('a file open in the editor is read from there, unsaved changes included', async () => {
-  const dir = make({
+test('a file open in the editor is read from there, unsaved changes included', async (t) => {
+  const dir = make(t, {
     'main.tex': '\\documentclass{article}\n\\input{macros}\n\\begin{document}\n\\x\n\\end{document}\n',
     'macros.tex': '\\newcommand{\\x}{saved}\n',
   });
@@ -105,8 +106,8 @@ test('a package\'s redefinition that KaTeX cannot run leaves the command it repl
   setMacros([], null);
 });
 
-test('a file is not taken for a document of its own because a comment in it says \\documentclass', async () => {
-  const dir = make({
+test('a file is not taken for a document of its own because a comment in it says \\documentclass', async (t) => {
+  const dir = make(t, {
     'main.tex': '\\documentclass{article}\n\\input{header}\n\\begin{document}\n\\input{tables/one}\n\\input{other}\n\\end{document}\n',
     'header.tex': '% Use with:\n%   \\documentclass[12pt]{article}\n\\newcommand{\\x}{1}\n',
     'tables/one.tex': '% \\documentclass{standalone} to compile alone\n\\begin{tabular}{l}\nA \\\\\n\\end{tabular}\n',
@@ -117,8 +118,8 @@ test('a file is not taken for a document of its own because a comment in it says
   assert.deepEqual(Object.keys(ext.inputs), ['tables/one']);        // the other paper is not part of this one
 });
 
-test('a package that redefines \\documentclass in a macro of its own is still read', async () => {
-  const dir = make({
+test('a package that redefines \\documentclass in a macro of its own is still read', async (t) => {
+  const dir = make(t, {
     'main.tex': '\\documentclass{article}\n\\usepackage{house}\n\\begin{document}\n\\who\n\\end{document}\n',
     'house.sty': '\\usetikzlibrary{arrows.meta}\n\\newcommand{\\who}{me}\n'
       + '\\newcommand{\\hiddeninput}[1]{\\setbox0=\\vbox{\\renewcommand{\\documentclass}[2][]{}\\input{#1}}}\n',
@@ -176,8 +177,8 @@ test('parseAux handles nested braces and preserves \\nobreakspace and \\ ', () =
   assert.deepEqual(aux, { 'sec:a': '1', 'eq:1': '2.1', 'tab:1': 'A 1', 'sec:2': 'Section 2' });
 });
 
-test('stripComments backslash parity, findRoot edge cases, and gatherInputs cycles/proto names', async () => {
-  const dir = make({
+test('stripComments backslash parity, findRoot edge cases, and gatherInputs cycles/proto names', async (t) => {
+  const dir = make(t, {
     'main.tex': '% !TEX root = main.tex\n\\documentclass{article}\n\\begin{document}\nLine \\\\% \\input{skip}\n100\\% \\input{constructor}\n\\input{a}\n\\input{a.tex}\n\\input{c}\n\\input{main}\n\\input{sections/a.ltx}\n\\end{document}\n',
     'decoy.tex': '\\documentclass{article}\n\\begin{document}\n\\input{data}\n\\end{document}\n',
     'skip.tex': 'Skip\n',
@@ -203,8 +204,8 @@ test('stripComments backslash parity, findRoot edge cases, and gatherInputs cycl
   assert.equal(await rootOf('sections/dir.tex'), null);
 });
 
-test('gatherExternal ignores commented \\begin{document}, consults overlay, breaks on first bib match, and caches aux/bib', async () => {
-  const dir = make({
+test('gatherExternal ignores commented \\begin{document}, consults overlay, breaks on first bib match, and caches aux/bib', async (t) => {
+  const dir = make(t, {
     'main.tex': '\\documentclass{article}\n% \\begin{document}\n\\newcommand{\\disk}{1}\n\\addbibresource{refs.bib}\n\\begin{document}\n\\input{sections/ch1}\n\\end{document}\n',
     'sections/ch1.tex': 'Ch \\cite{k1}.\n',
     'refs.bib': '@article{k1, author = {Root, R.}, title = {Root}, year = {2020}}\n',
@@ -235,4 +236,18 @@ test('gatherExternal ignores commented \\begin{document}, consults overlay, brea
   fs.writeFileSync(path.join(dir, 'main.aux'), '\\newlabel{sec:one}{{88}{1}}\n');
   const ext4 = await gather(dir, 'sections/ch1.tex');
   assert.equal(ext4.aux['sec:one'], '88');
+});
+
+test('gatherExternal expands placeholders in outDir and auxDir', async (t) => {
+  const dir = make(t, {
+    'paper/main.tex': '\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n',
+    'paper/build/out/main.aux': '\\newlabel{eq:out}{{4.1}{1}}\n',
+    'aux-cache/main.aux': '\\newlabel{sec:aux}{{7}{2}}\n',
+  });
+  const ext = await gather(dir, 'paper/main.tex', {
+    outDir: '%DIR%/build/out',
+    auxDir: '%WORKSPACE_FOLDER%/aux-cache',
+    workspaceDir: dir,
+  });
+  assert.deepEqual(ext.aux, { 'eq:out': '4.1', 'sec:aux': '7' });
 });

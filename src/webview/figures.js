@@ -69,21 +69,24 @@ function probeImage(url) {
   });
 }
 
-async function load(base, cands, gen) {
+async function load(base, cands, gen, rootBase) {
+  const bases = rootBase && rootBase !== base ? [base, rootBase] : [base];
   let last = new Error('file not found');
-  for (const c of cands) {
-    const url = assetUrl(base, c, gen);
-    try {
-      if (RASTER.test(c)) return Object.assign(await probeImage(url), { file: c });
-      if (/\.pdf$/i.test(c)) {
-        const res = await fetch(url);
-        if (!res.ok) { last = new Error('file not found'); continue; }
-        const data = new Uint8Array(await res.arrayBuffer());
-        const mod = await pdfModule();
-        return Object.assign(await mod.renderPdf(data, 1700, { fonts: window.__TV__.standardFonts }), { file: c });
-      }
-      last = new Error('unsupported format');
-    } catch (e) { last = e; }
+  for (const b of bases) {
+    for (const c of cands) {
+      const url = assetUrl(b, c, gen);
+      try {
+        if (RASTER.test(c)) return Object.assign(await probeImage(url), { file: c });
+        if (/\.pdf$/i.test(c)) {
+          const res = await fetch(url);
+          if (!res.ok) { last = new Error('file not found'); continue; }
+          const data = new Uint8Array(await res.arrayBuffer());
+          const mod = await pdfModule();
+          return Object.assign(await mod.renderPdf(data, 1700, { fonts: window.__TV__.standardFonts }), { file: c });
+        }
+        last = new Error('unsupported format');
+      } catch (e) { last = e; }
+    }
   }
   throw last;
 }
@@ -109,13 +112,14 @@ export function estimateFigureHeight(info, opt, colWidth = 736) {
 }
 
 export class FigureWidget extends WidgetType {
-  constructor(path, opt, base, dirs, gen, block) {
+  constructor(path, opt, base, dirs, gen, block, rootBase = '', sub = false) {
     super();
     this.path = path; this.opt = opt || ''; this.base = base || ''; this.dirs = dirs || [];
-    this.gen = gen; this.block = block;
-    this.cacheKey = [this.base, path, ...this.dirs].join('\0');
+    this.rootBase = rootBase && rootBase !== this.base ? rootBase : '';
+    this.gen = gen; this.block = block; this.sub = !!sub;
+    this.cacheKey = [this.base, this.rootBase, path, ...this.dirs].join('\0');
     this.ver = versions.get(this.cacheKey) || 0;
-    this.key = [path, this.opt, this.base, ...this.dirs, this.ver, block ? 1 : 0].join('\0');
+    this.key = [path, this.opt, this.base, this.rootBase, ...this.dirs, this.ver, block ? 1 : 0, this.sub ? 1 : 0].join('\0');
   }
   eq(o) { return o instanceof FigureWidget && o.key === this.key; }
   toDOM(view) {
@@ -123,7 +127,7 @@ export class FigureWidget extends WidgetType {
     el.className = 'tv-figure';
     const w = widthFromOpt(this.opt), k = this.cacheKey;
     const measureHeight = () => {
-      if (!this.block || !el.isConnected || (versions.get(k) || 0) !== this.ver) return;
+      if (!this.block || this.sub || !el.isConnected || (versions.get(k) || 0) !== this.ver) return;
       const h = Math.round(el.offsetHeight);
       if (h > 0) recordMeasured(this.key, k, h);
     };
@@ -145,7 +149,7 @@ export class FigureWidget extends WidgetType {
       done.delete(k); done.set(k, info);
       if (knownCands.has(k)) touchKnown();
       show(info);
-      if (this.block && view && view.requestMeasure) view.requestMeasure({ key: 'tv-fig:' + this.key, read: measureHeight });
+      if (this.block && !this.sub && view && view.requestMeasure) view.requestMeasure({ key: 'tv-fig:' + this.key, read: measureHeight });
       return el;
     }
     const fail = failed.get(k);
@@ -157,7 +161,7 @@ export class FigureWidget extends WidgetType {
       touchKnown(cands);
       entry = { ver, p: null };
       pending.set(k, entry);
-      entry.p = load(this.base, cands, ver).then((res) => {
+      entry.p = load(this.base, cands, ver, this.rootBase).then((res) => {
         if (pending.get(k) === entry && (versions.get(k) || 0) === ver) {
           if (done.size >= MAX_DONE && !done.has(k)) done.delete(done.keys().next().value);
           done.delete(k); done.set(k, res); failed.delete(k);
@@ -174,7 +178,7 @@ export class FigureWidget extends WidgetType {
     entry.p.then((res) => {
       if ((versions.get(k) || 0) !== entry.ver || !el.isConnected) return;
       show(res);
-      view.requestMeasure(this.block ? { key: 'tv-fig:' + this.key, read: measureHeight } : undefined);
+      view.requestMeasure(this.block && !this.sub ? { key: 'tv-fig:' + this.key, read: measureHeight } : undefined);
     }, (err) => {
       if ((versions.get(k) || 0) !== entry.ver || !el.isConnected) return;
       el.innerHTML = `<span class="tv-figure-ph tv-missing">${esc(this.path)} — ${esc(err && err.message || err)}</span>`;

@@ -399,3 +399,64 @@ test('cached preamble does not leak body \\definecolor or \\title across scans',
   assert.equal(s2.meta.colors.bodycol, undefined);
   assert.equal(s2.meta.title, null);
 });
+
+test('math scanning: nested $ inside \\text{...}, \\verb|\\end{tabular}|, and % comments in \\cite/\\cref/\\label', () => {
+  const src = [
+    '\\begin{document}',
+    '$x = 1 \\text{ for $y > 0$}$ and \\(a \\text{ if \\(b\\)}\\).',
+    '\\begin{tabular}{l}\\verb|\\end{tabular}| \\\\ next \\\\\\end{tabular}',
+    '\\cite{k1, % old key\n k2} and \\cref{s1, % note\n s2}\\label{l1 % trailing\n}.',
+    '\\end{document}',
+  ].join('\n');
+  const s = scan(src);
+  const maths = s.tokens.filter((t) => t.type === 'math');
+  assert.equal(maths.length, 2);
+  assert.equal(src.slice(maths[0].from, maths[0].to), '$x = 1 \\text{ for $y > 0$}$');
+  assert.equal(src.slice(maths[1].from, maths[1].to), '\\(a \\text{ if \\(b\\)}\\)');
+
+  const tab = s.tokens.find((t) => t.type === 'tabular');
+  assert.ok(tab && src.slice(tab.from, tab.to).includes('next'), src.slice(tab?.from, tab?.to));
+
+  const cite = s.tokens.find((t) => t.type === 'cite');
+  assert.deepEqual(cite.keys, ['k1', 'k2']);
+  const ref = s.tokens.find((t) => t.type === 'ref');
+  assert.deepEqual(ref.keys, ['s1', 's2']);
+  const lbl = s.tokens.find((t) => t.type === 'label');
+  assert.equal(lbl.key, 'l1');
+});
+
+test('child .tex file with rootPreamble does not apply late \\renewcommand{\\thetable} retroactively', () => {
+  const child = [
+    '\\begin{table}\\caption{First}\\label{t1}\\end{table}',
+    '\\renewcommand{\\thetable}{A\\arabic{table}}',
+    '\\begin{table}\\caption{Second}\\label{t2}\\end{table}',
+  ].join('\n');
+  for (const opts of [{ rootPreamble: '\\documentclass{article}' }, {}]) {
+    const s = scan(child, opts);
+    const n = number(child, s);
+    assert.equal(n.labels.get('t1').text, '1');
+    assert.equal(n.labels.get('t2').text, 'A2');
+  }
+});
+
+test('\\renewcommand 0-arg alias (\\hat -> \\widehat) and colored parameterized math macros render cleanly', async () => {
+  const { setMacros, renderMath, isMathError } = await import('../src/webview/render.js');
+  const src = [
+    '\\definecolor{navy}{HTML}{123456}',
+    '\\renewcommand{\\hat}{\\widehat}',
+    '\\newcommand{\\hi}[1]{\\textcolor{navy}{#1}}',
+    '\\begin{document}x\\end{document}',
+  ].join('\n');
+  const s = scan(src);
+  setMacros(s.meta.defs, s.meta);
+  try {
+    const hatHtml = renderMath('\\hat{xy}', false);
+    assert.ok(!isMathError(hatHtml), hatHtml);
+    assert.ok(hatHtml.includes('accent-body') || hatHtml.includes('svg'), hatHtml);
+    const hiHtml = renderMath('\\hi{z}', false);
+    assert.ok(!isMathError(hiHtml), hiHtml);
+    assert.ok(hiHtml.includes('#123456'), hiHtml);
+  } finally {
+    setMacros([], null);
+  }
+});

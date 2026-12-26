@@ -31,17 +31,23 @@ export class TikzWidget extends WidgetType {
   eq(other) { return this.key === other.key && this.image === other.image && this.block === other.block; }
   get ready() { return !!this.image; }
   get failed() { return this.image === null; }
+  get estimatedHeight() {
+    if (!this.block || !this.image || typeof this.image !== 'object' || !(this.image.h > 0)) return -1;
+    const scale = this.image.w > 700 ? 700 / this.image.w : 1;
+    return Math.max(24, Math.min(1200, Math.round(this.image.h * scale) + 14));
+  }
 
   toDOM(view) {
     if (this.ready) {
       const image = document.createElement('img');
       image.className = 'tv-tikz';
       image.alt = 'TikZ diagram (click to edit source)';
-      image.src = this.image;
+      image.src = typeof this.image === 'string' ? this.image : this.image.url;
       // A picture on lines of its own stands in the middle of the column, as a figure does.
       const dom = this.block ? document.createElement('div') : image;
       if (this.block) { dom.className = 'tv-tikz-block'; dom.append(image); }
       image.addEventListener('mousedown', event => {
+        if (event.button !== 0) return;
         event.preventDefault();
         // into the source, past any indentation the widget stands for
         const from = view.posAtDOM(dom), at = view.state.doc.sliceString(from, from + 200).indexOf('\\begin{tikzpicture}');
@@ -91,6 +97,7 @@ export class TikzWidget extends WidgetType {
     if (generation !== active) return;
     const transient = !!(error && (error.transient || error.name === 'AbortError'));
     const retry = transient && !retried;
+    let cached = false;
     if (pending.get(this.key) === task) {            // the first of the picture's two markers to hear of it
       pending.delete(this.key);
       if (error) { tikzError = String(error); console.debug('TikZ preview:', tikzError); }
@@ -99,10 +106,12 @@ export class TikzWidget extends WidgetType {
         if (cache.size >= 32 && !cache.has(this.key)) cache.delete(cache.keys().next().value);
         cache.delete(this.key);
         cache.set(this.key, result);
+        cached = true;
       }
     }
-    if (!retry && marker.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
-    else if (retry && !this.retried && marker.isConnected) {
+    if (!retry && (cached || marker.isConnected)) {
+      if (!view.dom || view.dom.isConnected) view.dispatch({ effects: tikzRefresh.of(null) });
+    } else if (retry && !this.retried && marker.isConnected) {
       this.retried = true;
       setTimeout(() => { if (generation === active && marker.isConnected) this.render(view, marker); }, 1000);
     }

@@ -48,8 +48,9 @@ test('settings that do not describe a build are reported, not run', () => {
   assert.match(build.plan(root, { recipes: [{ name: 'r', tools: ['nope'] }], tools }).error, /not defined: nope/);
 });
 
-test('steps run in order in the working folder and stop at the first failure', async () => {
+test('steps run in order in the working folder and stop at the first failure', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-build-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const node = (code) => ({ name: 'node', command: process.execPath, args: ['-e', code], env: { TV_MARK: 'x' } });
   const log = [];
   const ok = await build.run({ cwd: tmp, steps: [
@@ -70,14 +71,15 @@ test('steps run in order in the working folder and stop at the first failure', a
   assert.equal(missing.ok, false);
   assert.equal(missing.step, 'ghost');
   assert.ok(missing.error);
-  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('expander handles relative auxDir, single-pass substitution, and empty workspaceDir', () => {
+test('expander handles relative auxDir, single-pass substitution, same-dir RELATIVE_DIR, and empty workspaceDir', () => {
   const dirSlash = dir.split(path.sep).join('/');
   assert.equal(build.expander(root, { outDir: '%DIR%/build/out', auxDir: '%OUTDIR%/../aux' })('%OUTDIR%|%AUXDIR%'), `${dirSlash}/build/out|${dirSlash}/build/aux`);
   const noWs = build.expander(root, { outDir: '%WORKSPACE_FOLDER%/build', workspaceDir: '' });
   assert.equal(noWs('%OUTDIR%|%RELATIVE_DIR%|%RELATIVE_DOC%'), `${dirSlash}/build|.|main`);
+  const sameDir = build.expander(root, { workspaceDir: dir, cwd: dir });
+  assert.equal(sameDir('%RELATIVE_DIR%|%RELATIVE_CWD_DIR%'), '.|.');
   const tricky = build.expander(path.join(path.sep, 'p', '%OUTDIR%', 'main.tex'), { outDir: '/tmp/out' });
   assert.equal(tricky('%DIR%|%OUTDIR%'), '/p/%OUTDIR%|/tmp/out');
 });
@@ -88,8 +90,9 @@ test('magicRecipe handles leading UTF-8 BOM and indented comments', () => {
   assert.equal(build.magicRecipe('\\documentclass{article}\n% !LW recipe = late\n'), undefined);
 });
 
-test('run deletes nullish env vars, decodes split UTF-8, guards throwing write, and supports timeout', async () => {
+test('run deletes nullish env vars, decodes split UTF-8, guards throwing write, and supports timeout', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-build-edge-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const prev = process.env.TV_DROP_ME;
   process.env.TV_DROP_ME = 'inherited';
   try {
@@ -115,7 +118,6 @@ test('run deletes nullish env vars, decodes split UTF-8, guards throwing write, 
     assert.match(slow.error, /timed out/i);
   } finally {
     if (prev === undefined) delete process.env.TV_DROP_ME; else process.env.TV_DROP_ME = prev;
-    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
@@ -132,4 +134,7 @@ test('spawnSpec wraps Windows .cmd/.bat tools via cmd.exe with quoted arguments'
   assert.equal(build.spawnSpec(bat, 'win32')[0], 'build.BAT "%DOC%"');
   assert.equal(build.winQuote('plain-arg.tex'), 'plain-arg.tex');
   assert.equal(build.winQuote(''), '""');
+  assert.equal(build.winQuote('C:\\my dir\\'), '"C:\\my dir\\\\"');
+  assert.equal(build.winQuote('a \\"b\\'), '"a \\\\""b\\\\"');
+  assert.equal(build.winQuote('a\r\nb c'), '"ab c"');
 });

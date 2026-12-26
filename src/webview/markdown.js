@@ -14,9 +14,9 @@ const EMPTY_META = {
 
 const MD_ESCAPE = /^\\[\\`*_{}\[\]()#+\-.!~$|>]/;
 const FENCE_OPEN = /^([ \t]{0,3})(`{3,}|~{3,})([^\n]*)$/;
-const ATX_HEAD = /^([ \t]{0,3}(#{1,6})[ \t]+)(.+?)([ \t]+#+[ \t]*)?$/;
-const HR_RE = /^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
-const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*\r?$/;
+const ATX_HEAD = /^([ \t]{0,3}(#{1,6})[ \t]+)([^\r]+?)([ \t]+#+[ \t]*)?\r?$/;
+const HR_RE = /^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})\r?$/;
+const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*\r?$/;
 const QUOTE_RE = /^([ \t]{0,3}(?:>[ \t]?)+)/;
 const TASK_RE = /^([ \t]*)([-*+])[ \t]+\[([ xX])\][ \t]+/;
 const UL_RE = /^([ \t]*)([-*+])[ \t]+/;
@@ -150,29 +150,62 @@ function isEscapedChar(s, pos) {
   return (n & 1) === 1;
 }
 
-/** Find matching closing delimiter run `delim` inside text[from..to), ignoring escaped chars and code spans. */
+/** Starting at backtick run `text[i]`, return index after matching close run, or after the opening run if unmatched. */
+function skipCodeSpan(text, i, to) {
+  let t = 1;
+  while (i + t < to && text.charCodeAt(i + t) === 96) t++;
+  let j = i + t;
+  while (j < to) {
+    if (text.charCodeAt(j) === 96) {
+      let t2 = 1;
+      while (j + t2 < to && text.charCodeAt(j + t2) === 96) t2++;
+      if (t2 === t) return j + t2;
+      j += t2;
+      continue;
+    }
+    j++;
+  }
+  return i + t;
+}
+
+/** If inline math (`$...$`, `$$...$$`, or `\(...\)`) starts at `text[i]`, return index after its close, else -1. */
+function skipInlineMath(text, i, to) {
+  const c = text.charCodeAt(i);
+  if (c === 92 && i + 1 < to && text.charCodeAt(i + 1) === 40) {
+    let j = i + 2;
+    while (j + 1 < to) {
+      if (text.charCodeAt(j) === 92 && text.charCodeAt(j + 1) === 41) return j > i + 2 ? j + 2 : -1;
+      j += text.charCodeAt(j) === 92 ? 2 : 1;
+    }
+    return -1;
+  }
+  if (c === 36) {
+    if (i + 1 < to && text.charCodeAt(i + 1) === 36) {
+      const close = text.indexOf('$$', i + 2);
+      return close > i + 2 && close + 2 <= to ? close + 2 : i + 2;
+    }
+    const close = findInlineDollar(text, i + 1, to);
+    return close > i + 1 ? close + 1 : -1;
+  }
+  return -1;
+}
+
+/** Find matching closing delimiter run `delim` inside text[from..to), ignoring escapes, code spans, and inline math. */
 function findInlineClose(text, from, to, delim, checkBoundary = false) {
   const len = delim.length;
   const first = delim.charCodeAt(0);
   let i = from;
   while (i + len <= to) {
     const c = text.charCodeAt(i);
-    if (c === 92) { i += 2; continue; }
-    if (c === 96) {
-      let t = 1;
-      while (i + t < to && text.charCodeAt(i + t) === 96) t++;
-      let j = i + t;
-      while (j < to) {
-        if (text.charCodeAt(j) === 96) {
-          let t2 = 1;
-          while (j + t2 < to && text.charCodeAt(j + t2) === 96) t2++;
-          if (t2 === t) { i = j + t2; break; }
-          j += t2; continue;
-        }
-        j++;
-      }
-      if (j >= to) i += t;
+    if (c === 92) {
+      const end = skipInlineMath(text, i, to);
+      i = end >= 0 ? end : i + 2;
       continue;
+    }
+    if (c === 96) { i = skipCodeSpan(text, i, to); continue; }
+    if (c === 36) {
+      const end = skipInlineMath(text, i, to);
+      if (end >= 0) { i = end; continue; }
     }
     if (c === first && text.startsWith(delim, i)) {
       const prev = text[i - 1], next = text[i + len];
@@ -232,27 +265,20 @@ function parseLinkTarget(text, openParen, to) {
   return { url, closeParen: i };
 }
 
-/** Find closing `]` matching `[` at text[start], skipping escapes and inline code spans. */
+/** Find closing `]` matching `[` at text[start], skipping escapes, inline code spans, and inline math. */
 function findBracketClose(text, start, to) {
   let depth = 0;
   for (let i = start; i < to; i++) {
     const c = text.charCodeAt(i);
-    if (c === 92) { i++; continue; }
-    if (c === 96) {
-      let t = 1;
-      while (i + t < to && text.charCodeAt(i + t) === 96) t++;
-      let j = i + t, found = -1;
-      while (j < to) {
-        if (text.charCodeAt(j) === 96) {
-          let t2 = 1;
-          while (j + t2 < to && text.charCodeAt(j + t2) === 96) t2++;
-          if (t2 === t) { found = j + t2; break; }
-          j += t2; continue;
-        }
-        j++;
-      }
-      if (found >= 0) { i = found - 1; continue; }
-      i += t - 1; continue;
+    if (c === 92) {
+      const end = skipInlineMath(text, i, to);
+      i = end >= 0 ? end - 1 : i + 1;
+      continue;
+    }
+    if (c === 96) { i = skipCodeSpan(text, i, to) - 1; continue; }
+    if (c === 36) {
+      const end = skipInlineMath(text, i, to);
+      if (end >= 0) { i = end - 1; continue; }
     }
     if (c === 91) depth++;
     else if (c === 93 && --depth === 0) return i;
@@ -260,13 +286,14 @@ function findBracketClose(text, start, to) {
   return -1;
 }
 
-/** Find closing `$` for inline math using Pandoc/KaTeX currency-safe rules. */
+/** Find closing `$` for inline math using Pandoc/KaTeX currency-safe rules, skipping code spans. */
 function findInlineDollar(text, start, to) {
   const first = text[start];
   if (!first || first === ' ' || first === '\t' || first === '\n') return -1;
   for (let i = start; i < to; i++) {
     const c = text.charCodeAt(i);
     if (c === 92) { i++; continue; }
+    if (c === 96) { i = skipCodeSpan(text, i, to) - 1; continue; }
     if (c === 36) {
       const prev = text[i - 1];
       const next = text[i + 1];
@@ -483,6 +510,7 @@ function findFrontmatterEnd(text) {
 
 /** Scan a line body (after optional blockquote prefix) for heading/hr/list/inline. */
 function scanLineContent(text, from, to, push) {
+  if (to > from && text.charCodeAt(to - 1) === 13) to--;
   const line = text.slice(from, to);
   if (!line.trim()) return;
   if (HR_RE.test(line)) {
@@ -643,45 +671,50 @@ export function scanMarkdown(text) {
         const hasTrailPipe = headerTrim.length > (hasLeadPipe ? 1 : 0)
           && headerTrim.endsWith('|') && !isEscapedChar(headerTrim, headerTrim.length - 1);
         const headerCells = splitTableRowRanges(l.text, 0, { hasLeadPipe, hasTrailPipe, indentLen: indent.length });
-        const header = headerCells.map((c) => c.text);
-        const cols = header.length;
         const aligns = splitTableRow(sepLine.text).map((c) => {
           const left = c.startsWith(':'), right = c.endsWith(':');
           return left && right ? 'center' : right ? 'right' : 'left';
         });
-        const lineEnd = (ln) => (ln.text.endsWith('\r') ? ln.to - 1 : ln.to);
-        const sepEnd = lineEnd(sepLine);
-        const rowOpts = { hasLeadPipe, hasTrailPipe, cols, indentLen: indent.length };
-        const rows = [];
-        const rowCells = [];
-        const rowEnds = [];
-        let lastTo = sepEnd;
-        let cur = sepLine.next;
-        while (cur < n) {
-          const rl = lineAt(text, cur);
-          if (!rl.text.trim() || !rl.text.includes('|') || FENCE_OPEN.test(rl.text) || ATX_HEAD.test(rl.text)) break;
-          const cells = splitTableRowRanges(rl.text, rl.from - l.from, rowOpts);
-          rowCells.push(cells);
-          rows.push(cells.map((c) => c.text));
-          const rlEnd = lineEnd(rl);
-          rowEnds.push(rlEnd - l.from);
-          lastTo = rlEnd;
-          cur = rl.next;
+        if (headerCells.length === aligns.length) {
+          const header = headerCells.map((c) => c.text);
+          const cols = header.length;
+          const lineEnd = (ln) => (ln.text.endsWith('\r') ? ln.to - 1 : ln.to);
+          const sepEnd = lineEnd(sepLine);
+          const rowOpts = { hasLeadPipe, hasTrailPipe, cols, indentLen: indent.length };
+          const rows = [];
+          const rowCells = [];
+          const rowEnds = [];
+          let lastTo = sepEnd;
+          let cur = sepLine.next;
+          while (cur < n) {
+            const rl = lineAt(text, cur);
+            if (
+              !rl.text.trim() || !rl.text.includes('|') || FENCE_OPEN.test(rl.text) || ATX_HEAD.test(rl.text)
+              || QUOTE_RE.test(rl.text) || UL_RE.test(rl.text) || OL_RE.test(rl.text) || /^[ \t]*(?:\$\$|\\\[)/.test(rl.text)
+            ) break;
+            const cells = splitTableRowRanges(rl.text, rl.from - l.from, rowOpts);
+            rowCells.push(cells);
+            rows.push(cells.map((c) => c.text));
+            const rlEnd = lineEnd(rl);
+            rowEnds.push(rlEnd - l.from);
+            lastTo = rlEnd;
+            cur = rl.next;
+          }
+          let rowAdd;
+          if (hasLeadPipe && hasTrailPipe) rowAdd = indent + '|' + '  |'.repeat(cols);
+          else if (hasLeadPipe) rowAdd = indent + '|' + Array(cols).fill('  ').join('|');
+          else if (hasTrailPipe) rowAdd = indent + Array(cols).fill('  ').join('|') + '|';
+          else rowAdd = indent + Array(cols).fill(' ').join('|');
+          push({
+            type: 'md-table', from: l.from, to: lastTo,
+            header, aligns, rows,
+            headerCells, rowCells,
+            headerEnd: sepEnd - l.from,
+            rowEnds, rowAdd,
+          });
+          pos = cur;
+          continue;
         }
-        let rowAdd;
-        if (hasLeadPipe && hasTrailPipe) rowAdd = indent + '|' + '  |'.repeat(cols);
-        else if (hasLeadPipe) rowAdd = indent + '|' + Array(cols).fill('  ').join('|');
-        else if (hasTrailPipe) rowAdd = indent + Array(cols).fill('  ').join('|') + '|';
-        else rowAdd = indent + Array(cols).fill(' ').join('|');
-        push({
-          type: 'md-table', from: l.from, to: lastTo,
-          header, aligns, rows,
-          headerCells, rowCells,
-          headerEnd: sepEnd - l.from,
-          rowEnds, rowAdd,
-        });
-        pos = cur;
-        continue;
       }
     }
 
@@ -737,7 +770,7 @@ export function mdInlineToHtml(src) {
           break;
         case 'md-link': {
           const inner = renderRange(t.inner.from, t.inner.to);
-          const safe = /^https?:\/\//i.test(t.url) ? ` data-href="${esc(t.url)}"` : ` data-input="${esc(t.url)}"`;
+          const safe = /^(?:https?:\/\/|mailto:)/i.test(t.url) ? ` data-href="${esc(t.url)}"` : ` data-input="${esc(t.url)}"`;
           html += `<span class="tv-link"${safe} title="${esc(t.url)}">${inner}</span>`;
           break;
         }

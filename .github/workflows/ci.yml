@@ -3,11 +3,15 @@ on:
   push:
     branches: [main]
   pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -17,6 +21,20 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run package
+      - name: Verify VSIX package
+        run: |
+          node -e '
+            const fs = require("node:fs"), { execFileSync } = require("node:child_process");
+            const { size } = fs.statSync("tex-eye.vsix");
+            if (size <= 0 || size >= 12 * 1024 * 1024) throw Error(`Unexpected tex-eye.vsix size: ${size}`);
+            const files = execFileSync("npx", ["--no-install", "vsce", "ls", "--no-dependencies"], { encoding: "utf8" }).trim().split(/\r?\n/);
+            for (const req of ["media/main.js", "media/pdf.mjs", "extension.js"]) {
+              if (!files.includes(req)) throw Error(`Missing packaged file: ${req}`);
+            }
+            const bad = files.filter((f) => /\.map$|^test\/|^src\//.test(f));
+            if (bad.length) throw Error(`Unexpected packaged files: ${bad.join(", ")}`);
+            console.log(`tex-eye.vsix OK (${(size / 1024 / 1024).toFixed(2)} MB, ${files.length} files)`);
+          '
       - uses: actions/upload-artifact@v7
         with:
           name: tex-eye-vsix

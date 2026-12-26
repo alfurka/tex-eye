@@ -717,3 +717,40 @@ test('asymmetric outer-pipe separator rows support scanning and row/col mutation
     assert.deepEqual(tColDel.rows, [['1', '2']]);
   }
 });
+
+test('inline emphasis/links skip $...$, currency $ skips code spans, CRLF HR scans, and table rules hold', () => {
+  // Emphasis and links skip inline math delimiters (* and ] inside $...$).
+  const emSrc = '*Let $f^*$ be dual* and **$A^{**}$** and [$[a,b)$](https://a.com)';
+  const em = scanMarkdown(emSrc);
+  const innerOf = (t) => emSrc.slice(t.inner.from, t.inner.to);
+  assert.deepEqual(em.tokens.filter((x) => x.type === 'style' && x.kind === 'em').map(innerOf), ['Let $f^*$ be dual']);
+  assert.deepEqual(em.tokens.filter((x) => x.type === 'style' && x.kind === 'b').map(innerOf), ['$A^{**}$']);
+  assert.deepEqual(em.tokens.filter((x) => x.type === 'md-link').map((x) => [innerOf(x), x.url]), [['$[a,b)$', 'https://a.com']]);
+  assert.deepEqual(em.tokens.filter((x) => x.type === 'math').map((x) => x.tex), ['f^*', 'A^{**}', '[a,b)']);
+
+  // Single-dash separator `| - | - |` is valid; mismatched header/separator column counts are rejected.
+  const oneDash = scanMarkdown('| A | B |\n| - | - |\n| 1 | 2 |').tokens.filter((t) => t.type === 'md-table');
+  assert.equal(oneDash.length, 1);
+  assert.deepEqual(oneDash[0].rows, [['1', '2']]);
+  const mismatch = scanMarkdown('| A | B | C |\n| - | - |\n| 1 | 2 | 3 |').tokens.filter((t) => t.type === 'md-table');
+  assert.equal(mismatch.length, 0);
+
+  // Currency `$5` before inline code `` `$foo` `` must not swallow the code span into a math token.
+  const curSrc = 'Price is $5 (`$foo`)';
+  const cur = scanMarkdown(curSrc);
+  assert.equal(cur.tokens.filter((t) => t.type === 'math').length, 0);
+  assert.deepEqual(cur.tokens.filter((t) => t.type === 'style' && t.kind === 'md-code').map((t) => curSrc.slice(t.inner.from, t.inner.to)), ['$foo']);
+
+  // CRLF `# Title\r\n---\r\n` scans heading and HR cleanly.
+  const crlfSrc = '# Title\r\n---\r\n';
+  const crlf = scanMarkdown(crlfSrc);
+  assert.deepEqual(crlf.tokens.map((t) => t.type), ['md-heading', 'md-hr']);
+  assert.equal(crlfSrc.slice(crlf.tokens[0].inner.from, crlf.tokens[0].inner.to), 'Title');
+
+  // Table body stops on blockquote, list item, and display math even when those lines contain `|`.
+  for (const stopper of ['> quote | pipe', '- item | pipe', '1. num | pipe', '$$|x|$$']) {
+    const md = `| A | B |\n| - | - |\n| 1 | 2 |\n${stopper}\n`;
+    const tbl = scanMarkdown(md).tokens.find((t) => t.type === 'md-table');
+    assert.deepEqual(tbl.rows, [['1', '2']], `table must stop before: ${stopper}`);
+  }
+});

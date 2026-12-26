@@ -10,6 +10,8 @@ const build = require('./lib/build');
 const git = require('./lib/git');
 
 const VIEW_TYPE = 'texEye.editor';
+const ASSET_EXTS = 'pdf,png,jpg,jpeg,svg,gif,webp,bmp,PDF,PNG,JPG,JPEG,SVG,GIF,WEBP,BMP';
+const PROJ_EXTS = 'aux,bib,tex,sty,cls,txt,AUX,BIB,TEX,STY,CLS,TXT';
 const hasOwn = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
 const stripComments = (s) => s.replace(/((?:^|[^\\])(?:\\\\)*)%[^\r\n]*/gm, '$1');
 
@@ -49,7 +51,6 @@ function activate(context) {
     vscode.commands.registerCommand('texEye.nextChange', () => provider.command('nextChange')),
     vscode.commands.registerCommand('texEye.previousChange', () => provider.command('previousChange')),
     vscode.commands.registerCommand('texEye.revertChange', () => provider.command('revertChange')),
-    vscode.commands.registerCommand('texEye._debug', (payload) => provider.debug(payload)),
     vscode.workspace.onDidChangeTextDocument((e) => provider.onDocChange(e)),
     vscode.workspace.onDidSaveTextDocument((d) => provider.onDocSaved(d)),
     vscode.window.onDidChangeTextEditorSelection((e) => provider.onTextSelection(e)),
@@ -61,6 +62,9 @@ function activate(context) {
     // a commit made in a terminal while the window was away: the watcher on the repository usually tells, this always does
     vscode.window.onDidChangeWindowState((w) => { if (w.focused) provider.refreshBases(); }),
   );
+  if (!vscode.ExtensionMode || context.extensionMode !== vscode.ExtensionMode.Production) {
+    context.subscriptions.push(vscode.commands.registerCommand('texEye._debug', (payload) => provider.debug(payload)));
+  }
 }
 
 function deactivate() {
@@ -70,8 +74,8 @@ function deactivate() {
 /** The git the user has pointed VS Code at (git.path), or the one on the PATH. */
 function gitBin() {
   const p = vscode.workspace.getConfiguration('git').get('path');
-  const first = Array.isArray(p) ? p[0] : p;
-  return typeof first === 'string' && first ? first : undefined;
+  if (Array.isArray(p)) return p.find((x) => typeof x === 'string' && x && fs.existsSync(x));
+  return typeof p === 'string' && p ? p : undefined;
 }
 
 function activeTabUri() {
@@ -113,11 +117,13 @@ function normOffset(document, pos) {
 async function gatherExternal(document) {
   if (document.uri.scheme !== 'file' || isMarkdown(document)) return { aux: {}, bib: {}, rootPreamble: '', inputs: {}, inputFiles: {}, preambleFiles: [], rootDir: null };
   const file = document.uri.fsPath, text = document.getText();
-  let outDir = vscode.workspace.getConfiguration('latex-workshop', document.uri).get('latex.outDir');
-  if (typeof outDir === 'string' && outDir && outDir !== '%DIR%') {
-    const ws = vscode.workspace.getWorkspaceFolder(document.uri);
-    outDir = outDir.replace(/%DIR%/g, '.').replace(/%WORKSPACE_FOLDER%/g, ws ? ws.uri.fsPath : '.');
-  } else outDir = null;
+  const lw = vscode.workspace.getConfiguration('latex-workshop', document.uri);
+  const rawOut = lw.get('latex.outDir');
+  const rawAux = lw.get('latex.auxDir');
+  const ws = vscode.workspace.getWorkspaceFolder(document.uri);
+  const outDir = typeof rawOut === 'string' && rawOut.trim() ? rawOut.trim() : null;
+  const auxDir = typeof rawAux === 'string' && rawAux.trim() ? rawAux.trim() : null;
+  const workspaceDir = ws ? ws.uri.fsPath : '';
   // tables being edited in another tab are read from there, not from the file on disk
   const open = new Map();
   for (const x of vscode.workspace.textDocuments) if (x.uri.scheme === 'file') open.set(pathKey(x.uri.fsPath), x);
@@ -125,7 +131,7 @@ async function gatherExternal(document) {
     const d = open.get(pathKey(p));
     return d ? d.getText() : null;
   };
-  return project.gatherExternal(file, text, { outDir, overlay });
+  return project.gatherExternal(file, text, { outDir, auxDir, workspaceDir, overlay });
 }
 
 // ---------------------------------------------------------------- provider
@@ -134,6 +140,7 @@ class TexEyeProvider {
   constructor(context) {
     this.context = context;
     this.panels = new Set();
+    this.docQueues = new Map();
     this.lastActive = null;
     this.debugWaiters = new Map();
     this.debugId = 0;
@@ -151,6 +158,18 @@ class TexEyeProvider {
 
   writeLog(text, line = true) { if (!this.disposed) this.log[line ? 'appendLine' : 'append'](text); }
 
+  docKey(uri) { return uri.scheme === 'file' ? pathKey(uri.fsPath) : uri.toString(); }
+
+  enqueueDoc(uri, fn) {
+    const key = this.docKey(uri);
+    const prev = this.docQueues.get(key) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.catch(() => {});
+    this.docQueues.set(key, tail);
+    tail.then(() => { if (this.docQueues.get(key) === tail) this.docQueues.delete(key); });
+    return next;
+  }
+
   disposePanel(st) {
     this.panels.delete(st);
     if (this.lastActive === st) this.lastActive = null;
@@ -158,6 +177,7 @@ class TexEyeProvider {
     st.refreshTimer = st.assetTimer = st.followTimer = st.baseTimer = null;
     for (const d of st.disposables.splice(0)) d.dispose();
     if (st.gitWatch) { st.gitWatch.dispose(); st.gitWatch = null; }
+    if (st.rootWatch) { st.rootWatch.dispose(); st.rootWatch = null; st.rootWatchDir = null; }
     for (const [id, w] of this.debugWaiters) if (w.st === st) { this.debugWaiters.delete(id); w.finish(null); }
   }
 
@@ -188,6 +208,30 @@ class TexEyeProvider {
     for (const st of this.panels) st.panel.webview.postMessage({ type: 'config', data: cfg });
   }
 
+  watchDir(st, dirUri, md) {
+    const pattern = md ? `**/*.{${ASSET_EXTS}}` : `**/*.{${PROJ_EXTS},${ASSET_EXTS}}`;
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(dirUri, pattern));
+    const onFile = (uri) => {
+      const rel = path.relative(dirUri.fsPath, uri.fsPath).split(path.sep).join('/');
+      const fk = pathKey(uri.fsPath);
+      // a .txt counts when the preamble pulls it in: macros written out by a statistics script
+      if (!md && (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(fk) || st.inputFileSet.has(fk))) this.scheduleRefresh(st, 400);
+      else if (/\.txt$/i.test(rel)) return;
+      else {
+        st.changedAssets.add(rel);
+        if (st.assetTimer) clearTimeout(st.assetTimer);
+        st.assetTimer = setTimeout(() => {
+          st.assetTimer = null;
+          const paths = [...st.changedAssets];
+          st.changedAssets.clear();
+          if (st.ready && this.panels.has(st)) st.panel.webview.postMessage({ type: 'assets', paths });
+        }, 500);
+      }
+    };
+    watcher.onDidChange(onFile); watcher.onDidCreate(onFile); watcher.onDidDelete(onFile);
+    return watcher;
+  }
+
   async resolveCustomTextEditor(document, panel) {
     const docDir = vscode.Uri.joinPath(document.uri, '..');
     const roots = [vscode.Uri.joinPath(this.context.extensionUri, 'media'), docDir];
@@ -197,7 +241,7 @@ class TexEyeProvider {
     const st = {
       document, panel, applying: 0, queue: Promise.resolve(), cursor: null, ready: false,
       disposables: [], refreshTimer: null, refreshSeq: 0, assetTimer: null, changedAssets: new Set(), followTimer: null,
-      base: undefined, baseWhy: null, baseSeq: 0, baseTimer: null, basePromise: null, gitWatch: null,
+      base: undefined, baseWhy: null, baseSeq: 0, baseTimer: null, basePromise: null, gitWatch: null, rootWatch: null, rootWatchDir: null,
       inputFiles: {}, inputFileSet: new Set(), preambleFileSet: new Set(), readOnlyWarned: false,
       rootDir: document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : null,
     };
@@ -210,30 +254,7 @@ class TexEyeProvider {
     );
 
     if (document.uri.scheme === 'file') {
-      const md = isMarkdown(document);
-      const pattern = md
-        ? '**/*.{pdf,png,jpg,jpeg,svg,gif,webp,bmp}'
-        : '**/*.{aux,bib,tex,sty,cls,txt,pdf,png,jpg,jpeg,svg,gif,webp,bmp}';
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(docDir, pattern));
-      const onFile = (uri) => {
-        const rel = path.relative(docDir.fsPath, uri.fsPath).split(path.sep).join('/');
-        const fk = pathKey(uri.fsPath);
-        // a .txt counts when the preamble pulls it in: macros written out by a statistics script
-        if (!md && (/\.(aux|bib|tex|sty|cls)$/i.test(rel) || st.preambleFileSet.has(fk) || st.inputFileSet.has(fk))) this.scheduleRefresh(st, 400);
-        else if (/\.txt$/i.test(rel)) return;
-        else {
-          st.changedAssets.add(rel);
-          if (st.assetTimer) clearTimeout(st.assetTimer);
-          st.assetTimer = setTimeout(() => {
-            st.assetTimer = null;
-            const paths = [...st.changedAssets];
-            st.changedAssets.clear();
-            if (st.ready && this.panels.has(st)) panel.webview.postMessage({ type: 'assets', paths });
-          }, 500);
-        }
-      };
-      watcher.onDidChange(onFile); watcher.onDidCreate(onFile); watcher.onDidDelete(onFile);
-      st.disposables.push(watcher);
+      st.disposables.push(this.watchDir(st, docDir, isMarkdown(document)));
     }
 
     panel.onDidDispose(() => this.disposePanel(st));
@@ -242,13 +263,17 @@ class TexEyeProvider {
 
   html(webview) {
     const media = (f) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', f)).toString();
+    const rawMedia = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media')).toString();
+    const mediaRoot = /[?#]/.test(rawMedia)
+      ? webview.cspSource
+      : rawMedia.replace(/\/?$/, '/').replace(/[\s,;'"<>]/g, encodeURIComponent);
     const nonce = crypto.randomBytes(16).toString('base64');
     const csp = webview.cspSource;
     const boot = JSON.stringify({ tikzModule: media('tikz-render.mjs'), tikzRoot: media('tikz'), pdfModule: media('pdf.mjs'), standardFonts: media('standard_fonts') + '/', config: this.config() })
       .replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${csp} data: blob:; style-src ${csp} 'unsafe-inline'; font-src ${csp} data:; worker-src blob:; script-src 'wasm-unsafe-eval' 'nonce-${nonce}' ${csp}; connect-src ${csp} data: blob:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${csp} data: blob:; style-src ${csp} 'unsafe-inline'; font-src ${csp} data:; worker-src blob:; script-src 'wasm-unsafe-eval' 'nonce-${nonce}' ${mediaRoot}; connect-src ${csp} data: blob:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media('katex.min.css')}">
 <link rel="stylesheet" href="${media('app.css')}">
@@ -283,9 +308,12 @@ class TexEyeProvider {
         this.refreshBase(st);
         break;
       }
-      case 'edit':
-        st.queue = st.queue.then(() => this.applyEdit(st, m)).catch((e) => this.writeLog('edit failed: ' + (e && e.stack || e)));
+      case 'edit': {
+        const p = this.enqueueDoc(st.document.uri, () => this.applyEdit(st, m))
+          .catch((e) => this.writeLog('edit failed: ' + (e && e.stack || e)));
+        st.queue = st.queue.then(() => p);
         break;
+      }
       case 'cursor':
         if (!Number.isFinite(m.offset)) break;
         st.cursor = m.offset;
@@ -295,13 +323,18 @@ class TexEyeProvider {
         this.openRelative(st, m.path).catch((e) => this.writeLog('open failed: ' + (e && e.stack || e)));
         break;
       case 'openExternal':
-        if (typeof m.url === 'string' && /^https?:\/\//i.test(m.url)) {
+        if (typeof m.url === 'string' && /^(?:https?:\/\/|mailto:)/i.test(m.url)) {
           vscode.env.openExternal(vscode.Uri.parse(m.url));
         }
         break;
-      case 'editInput':
-        st.queue = st.queue.then(() => this.editInput(st, m)).catch((e) => this.writeLog('table edit failed: ' + (e && e.stack || e)));
+      case 'editInput': {
+        const target = typeof m.path === 'string' && hasOwn(st.inputFiles, m.path)
+          ? vscode.Uri.file(st.inputFiles[m.path]) : st.document.uri;
+        const p = this.enqueueDoc(target, () => this.editInput(st, m))
+          .catch((e) => this.writeLog('table edit failed: ' + (e && e.stack || e)));
+        st.queue = st.queue.then(() => p);
         break;
+      }
       case 'debug': {
         const w = this.debugWaiters.get(m.id);
         if (w && w.st === st) { this.debugWaiters.delete(m.id); w.finish(m.result); }
@@ -452,6 +485,9 @@ class TexEyeProvider {
       vscode.window.showInformationMessage('TeX Eye: build is only available for LaTeX (.tex) files.');
       return;
     }
+    await st.queue;
+    await this.docQueues.get(this.docKey(st.document.uri));
+    if (!this.panels.has(st) || st.document.isClosed) return;
     if (st.document.isDirty) {
       this.quietSave = true;                 // this save is followed by the build asked for, not by one of its own
       let saved = false;
@@ -547,6 +583,26 @@ class TexEyeProvider {
       st.inputFileSet = new Set(Object.values(data.inputFiles).map(pathKey));
       st.preambleFileSet = new Set(data.preambleFiles.map(pathKey));
       st.rootDir = data.rootDir;
+      const docDir = st.document.uri.scheme === 'file' ? path.dirname(st.document.uri.fsPath) : null;
+      const diffRoot = !!(data.rootDir && docDir && pathKey(data.rootDir) !== pathKey(docDir));
+      if (diffRoot) {
+        const curRoots = (st.panel.webview.options && st.panel.webview.options.localResourceRoots) || [];
+        if (!curRoots.some((u) => u && u.scheme === 'file' && isInsideDir(data.rootDir, u.fsPath))) {
+          st.panel.webview.options = Object.assign({}, st.panel.webview.options, {
+            localResourceRoots: [...curRoots, vscode.Uri.file(data.rootDir)],
+          });
+        }
+        data.rootBaseUri = st.panel.webview.asWebviewUri(vscode.Uri.file(data.rootDir)).toString();
+        const rk = pathKey(data.rootDir);
+        if (!st.rootWatch || st.rootWatchDir !== rk) {
+          if (st.rootWatch) st.rootWatch.dispose();
+          st.rootWatch = this.watchDir(st, vscode.Uri.file(data.rootDir), isMarkdown(st.document));
+          st.rootWatchDir = rk;
+        }
+      } else {
+        data.rootBaseUri = '';
+        if (st.rootWatch) { st.rootWatch.dispose(); st.rootWatch = null; st.rootWatchDir = null; }
+      }
       delete data.inputFiles;
       delete data.preambleFiles;
       delete data.rootDir;
@@ -576,7 +632,7 @@ class TexEyeProvider {
         else ({ text, why } = await git.baseText(st.document.uri.fsPath, c.get('changesBase', 'HEAD') || 'HEAD', gitBin()));
       } else if (st.gitWatch) { st.gitWatch.dispose(); st.gitWatch = null; }
       if (seq !== st.baseSeq || !this.panels.has(st)) return;        // asked again meanwhile: that answer is the one
-      if (show && st.document.uri.scheme === 'file' && why !== 'repo' && why !== 'git'
+      if (show && st.document.uri.scheme === 'file' && why !== 'repo' && why !== 'git' && why !== 'trust'
         && vscode.workspace.getConfiguration('texEye', st.document.uri).get('showChanges', false)) this.watchRepository(st);
       st.baseWhy = text == null ? why : null;
       if (text === st.base) return;
@@ -622,11 +678,13 @@ class TexEyeProvider {
     while (st.basePromise) await st.basePromise;
     if (!this.panels.has(st)) return;
     // nothing on the page to say why nothing is marked: say it here
-    const name = path.basename(st.document.uri.fsPath), ref = c.get('changesBase', 'HEAD') || 'HEAD';
+    const rawRef = c.get('changesBase', 'HEAD');
+    const name = path.basename(st.document.uri.fsPath), ref = (typeof rawRef === 'string' ? rawRef.trim() : rawRef) || 'HEAD';
     const commit = ref === 'HEAD' ? 'the last commit' : ref;
     const why = {
       repo: `${name} is not in a git repository, so there is no commit to compare it with.`,
       git: 'git was not found, so there is no commit to compare with.',
+      trust: 'git refused to read this repository (dubious ownership; add it to safe.directory).',
       ref: `"${ref}" (texEye.changesBase) is not a revision git can read.`,
       commit: ref === 'HEAD' ? 'This repository has no commit yet.' : `This repository has no commit named ${ref}.`,
       file: `${name} is not in ${commit}: all of it is new.`,
@@ -672,7 +730,7 @@ class TexEyeProvider {
     const roots = [st.rootDir, dir, ...(vscode.workspace.workspaceFolders || []).map((f) => (f.uri.scheme === 'file' ? f.uri.fsPath : null))].filter(Boolean);
     const cands = [];
     if (hasOwn(st.inputFiles, rel)) cands.push(st.inputFiles[rel]);
-    for (const base of st.rootDir && st.rootDir !== dir ? [st.rootDir, dir] : [dir]) {
+    for (const base of st.rootDir && pathKey(st.rootDir) !== pathKey(dir) ? [st.rootDir, dir] : [dir]) {
       for (const name of [rel, rel + '.tex']) cands.push(path.resolve(base, name));
     }
     for (const p of new Set(cands)) {

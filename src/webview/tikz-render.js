@@ -73,6 +73,7 @@ async function fontData(root, name, signal, active) {
   if (!fonts.has(name)) {
     const p = fetch(root + '/fonts/' + name + '.woff2', { signal }).then(async response => {
       if (active !== generation || signal?.aborted) throw transient('TikZ preview disabled');
+      if (response.status === 404) return null;
       if (!response.ok) throw transient('Missing font ' + name);
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (active !== generation || signal?.aborted) throw transient('TikZ preview disabled');
@@ -94,12 +95,25 @@ async function imageData(svgText, root, signal, active) {
   if (!svg || svg.localName !== 'svg' || svg.querySelector('parsererror')) throw Error('Invalid TikZ image');
   // An SVG loaded as <img> has no ambient page fonts. Embed only the faces this picture uses.
   const names = new Set(Array.from(svg.querySelectorAll('[font-family]'), el => el.getAttribute('font-family')));
-  const rules = await Promise.all([...names].filter(name => /^[a-z0-9]+$/i.test(name)).map(async name =>
-    '@font-face{font-family:' + name + ';src:url(' + await fontData(root, name, signal, active) + ')}'));
-  const style = svg.ownerDocument.createElementNS(svg.namespaceURI, 'style');
-  style.textContent = rules.join('\n');
-  svg.prepend(style);
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+  const rules = (await Promise.all([...names].filter(name => /^[a-z0-9]+$/i.test(name)).map(async name => {
+    const data = await fontData(root, name, signal, active);
+    return data ? '@font-face{font-family:' + name + ';src:url(' + data + ')}' : null;
+  }))).filter(Boolean);
+  if (rules.length) {
+    const style = svg.ownerDocument.createElementNS(svg.namespaceURI, 'style');
+    style.textContent = rules.join('\n');
+    svg.prepend(style);
+  }
+  const px = (s) => {
+    const m = /^([\d.]+)\s*(pt|px)?$/i.exec((s || '').trim());
+    if (!m) return 0;
+    const v = parseFloat(m[1]);
+    return Number.isFinite(v) ? v * (m[2] && m[2].toLowerCase() === 'pt' ? 96 / 72 : 1) : 0;
+  };
+  const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  const w = px(svg.getAttribute('width')) || (vb.length === 4 && vb[2] > 0 ? vb[2] : 0);
+  const h = px(svg.getAttribute('height')) || (vb.length === 4 && vb[3] > 0 ? vb[3] : 0);
+  return { url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)), w, h };
 }
 
 // This TeX format accepts 7-bit input. Translate Nordic text only in the rendering copy.
@@ -151,20 +165,22 @@ function race(current, ms, msg, fn, isTransient = true) {
 
 async function renderOne(source, setup, root, active) {
   const current = session ||= { abort: new AbortController() };
+  let svg;
   try {
     const api = await race(current, 20000, 'TikZ engine timed out', () => current.ready ||= start(current, root));
-    const svg = await race(current, 12000, 'TikZ timed out', async () => {
+    svg = await race(current, 12000, 'TikZ timed out', async () => {
       current.texError = false;
       const out = await api.texify(texText(source), { addToPreamble: preamble(setup), showConsole: 'true' })
         .catch(error => { throw current.texError ? Error(current.texError) : error; });
       if (current.texError) throw Error(current.texError);
       return out;
     }, false);
-    return await race(current, 12000, 'TikZ timed out', () => imageData(svg, root, current.abort.signal, active));
   } catch (error) {
     release(current);
     throw error;
   }
+  return await race(current, 12000, 'TikZ timed out', () => imageData(svg, root, current.abort.signal, active))
+    .catch((err) => { if (current.workerError) release(current); throw err; });
 }
 
 export function render(source, setup, root) {

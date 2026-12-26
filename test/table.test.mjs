@@ -171,3 +171,20 @@ test('row macros: escapes, comments, \\verb, and editable empty first cell', () 
   assert.deepEqual(em.rows[0].cells.map((c) => c.tex), ['\\#1', '#1', '#0', 'val']);
   assert.equal(escSrc.slice(em.rows[0].cells[3].from, em.rows[0].cells[3].to), 'val');
 });
+
+test('nested tabular, nested $ inside \\text{...}, and \\verb|\\end{tabular}| stay intact in cells', () => {
+  const src = [
+    '\\begin{tabular}{ll}',
+    '\\begin{tabular}{cc} a & b \\\\ c & d \\end{tabular} & right \\\\',
+    '$x \\text{ for $y & z$}$ & after \\\\',
+    '\\verb|\\end{tabular}| & last \\\\',
+    '\\end{tabular}',
+  ].join('\n');
+  const m = tabularModel(src);
+  assert.equal(m.rows.length, 3);
+  assert.deepEqual(m.rows.map((r) => r.cells.map((c) => src.slice(c.from, c.to).trim())), [
+    ['\\begin{tabular}{cc} a & b \\\\ c & d \\end{tabular}', 'right'],
+    ['$x \\text{ for $y & z$}$', 'after'],
+    ['\\verb|\\end{tabular}|', 'last'],
+  ]);
+});

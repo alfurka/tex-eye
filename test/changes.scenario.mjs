@@ -1,6 +1,6 @@
 // Changes since a commit: what the host sends as the committed text is compared with what is typed, and the
 // difference is marked on the page (src/webview/changes.js).
-export default async function ({ page, goto, assert, sleep, shot, state }) {
+export default async function ({ page, goto, assert, sleep, shot, state, waitFor }) {
   const base = await page.evaluate(() => window.__tv.view.state.doc.toString());
   const send = (text) => page.evaluate((text) => window.postMessage({ type: 'diffBase', text }, '*'), text);
   const change = (from, to) => page.evaluate((from, to) => {
@@ -248,13 +248,63 @@ export default async function ({ page, goto, assert, sleep, shot, state }) {
       bulletSameRow: !!(br && sr && Math.abs(br.top - sr.top) < 8 && br.right <= sr.left + 2),
       bulletsAligned: !!(br && dbr && Math.abs(br.left - dbr.left) < 2),
       barOnlyOnDel: !!(barR && barR.bottom <= kr.top + 4),
+      barChg: bar ? bar.dataset.barChg : null,
       barCenter: barR ? { x: barR.left + barR.width / 2, y: barR.top + barR.height / 2 } : null,
     };
   });
   await shot('changes-deleted-item');
-  assert(itemGeom.ok && itemGeom.separate && itemGeom.bulletSameRow && itemGeom.bulletsAligned && itemGeom.barOnlyOnDel,
-    'deleted \\item sits cleanly above kept \\item with aligned bullets and red bar only on deleted block: ' + JSON.stringify(itemGeom));
-  await page.mouse.click(itemGeom.barCenter.x, itemGeom.barCenter.y);
+  assert(itemGeom.ok && itemGeom.separate && itemGeom.bulletSameRow && itemGeom.bulletsAligned && itemGeom.barOnlyOnDel && itemGeom.barChg != null,
+    'deleted \\item sits cleanly above kept \\item with aligned bullets, data-bar-chg, and red bar only on deleted block: ' + JSON.stringify(itemGeom));
+
+  // Modify the line directly below the deleted \item and click its amber bar: Revert must revert ONLY the modified line.
+  await change('removes first-order degree drift', 'eliminates first-order degree drift');
+  await away();
+  await page.evaluate(() => {
+    const kept = [...document.querySelectorAll('.cm-line.tv-li-first')].find((el) => el.textContent.includes('Degree-fixed-effects remedy'));
+    if (kept) kept.scrollIntoView({ block: 'center' });
+  });
+  const modBarPt = await waitFor(() => page.evaluate(() => {
+    const kept = [...document.querySelectorAll('.cm-line.tv-li-first')].find((el) => el.textContent.includes('Degree-fixed-effects remedy'));
+    if (!kept) return null;
+    const kr = kept.getBoundingClientRect();
+    const bar = [...document.querySelectorAll('.tv-chgbar-mod')].find((b) => {
+      const r = b.getBoundingClientRect();
+      return r.top >= kr.top - 4 && r.bottom <= kr.bottom + 4;
+    });
+    if (!bar) return null;
+    const br = bar.getBoundingClientRect();
+    return { x: br.left + br.width / 2, y: br.top + br.height / 2 };
+  }), 3000);
+  assert(!!modBarPt, 'amber margin bar shown on modified line below deleted \\item');
+  if (modBarPt) {
+    await page.mouse.click(modBarPt.x, modBarPt.y);
+    await sleep(150);
+    const modRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await page.mouse.click(modRevPt.x, modRevPt.y);
+    await sleep(150);
+    const afterModRev = await page.evaluate(() => window.__tv.view.state.doc.toString());
+    assert(
+      afterModRev.includes('removes first-order degree drift') && !afterModRev.includes('Overidentification test'),
+      'clicking amber bar below deleted \\item reverts ONLY the modified line and leaves deleted \\item intact',
+    );
+  }
+
+  // Re-locate the deleted-item red bar and click Revert to restore the deleted \item.
+  const redBarPt = await page.evaluate(() => {
+    const del = document.querySelector('del.tv-del.tv-del-block');
+    if (!del) return null;
+    del.scrollIntoView({ block: 'center' });
+    const dr = del.getBoundingClientRect();
+    const bar = [...document.querySelectorAll('.tv-chgbar-del')].find((b) => {
+      const r = b.getBoundingClientRect();
+      return r.top >= dr.top - 4 && r.bottom <= dr.bottom + 4;
+    });
+    if (!bar) return null;
+    const br = bar.getBoundingClientRect();
+    return { x: br.left + br.width / 2, y: br.top + br.height / 2, barChg: bar.dataset.barChg };
+  });
+  assert(!!(redBarPt && redBarPt.barChg != null), 'deleted-block red bar still has data-bar-chg after reverting sibling line');
+  await page.mouse.click(redBarPt.x, redBarPt.y);
   await sleep(150);
   const itemRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   await page.mouse.click(itemRevPt.x, itemRevPt.y);

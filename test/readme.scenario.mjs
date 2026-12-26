@@ -6,7 +6,4 @@ export default async function (t) {
   await t.goto('\\BR(Q_{-i}) = \\max', 31, 'center');
   await t.scrollTo('\\begin{definition}', 'start');
   await t.shot('editing');
-  await t.goto('$a - c - b\\,Q_{-i} - 2b\\,q_i = 0$', 28);
-  await t.scrollTo('\\begin{lemma}', 'start');
-  await t.shot('inline');
 }

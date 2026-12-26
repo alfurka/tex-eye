@@ -4,12 +4,13 @@ name: Release
 on:
   push:
     tags: ['v*']
-permissions:
-  contents: write
-  id-token: write
+permissions: {}
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -25,11 +26,56 @@ jobs:
         run: |
           awk -v v="${GITHUB_REF_NAME#v}" -f scripts/release-notes.awk CHANGELOG.md > release-notes.md
           test -s release-notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: |
+            tex-eye.vsix
+            release-notes.md
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-assets
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: gh release create "$GITHUB_REF_NAME" tex-eye.vsix --title "TeX Eye ${GITHUB_REF_NAME#v}" --notes-file release-notes.md --generate-notes
+  marketplace:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-assets
       - name: Publish to VS Code Marketplace
         run: npx --yes @vscode/vsce@4 publish --oidc --packagePath tex-eye.vsix
+  open-vsx:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-assets
       - name: Publish to Open VSX
         run: npx --yes ovsx publish tex-eye.vsix --trusted-publishing
