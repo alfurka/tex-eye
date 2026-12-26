@@ -262,6 +262,7 @@ export default async function ({ page, goto, assert, sleep, shot, state, waitFor
   await page.evaluate(() => {
     const kept = [...document.querySelectorAll('.cm-line.tv-li-first')].find((el) => el.textContent.includes('Degree-fixed-effects remedy'));
     if (kept) kept.scrollIntoView({ block: 'center' });
+    return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
   const modBarPt = await waitFor(() => page.evaluate(() => {
     const kept = [...document.querySelectorAll('.cm-line.tv-li-first')].find((el) => el.textContent.includes('Degree-fixed-effects remedy'));
@@ -279,6 +280,7 @@ export default async function ({ page, goto, assert, sleep, shot, state, waitFor
   if (modBarPt) {
     await page.mouse.click(modBarPt.x, modBarPt.y);
     await waitFor(() => page.$('.tv-chg-tip .tv-chg-revert'), 2000);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const modRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     await page.mouse.click(modRevPt.x, modRevPt.y);
     await sleep(150);
@@ -290,10 +292,14 @@ export default async function ({ page, goto, assert, sleep, shot, state, waitFor
   }
 
   // Re-locate the deleted-item red bar and click Revert to restore the deleted \item.
+  await page.evaluate(() => {
+    const del = document.querySelector('del.tv-del.tv-del-block');
+    if (del) del.scrollIntoView({ block: 'center' });
+    return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
   const redBarPt = await page.evaluate(() => {
     const del = document.querySelector('del.tv-del.tv-del-block');
     if (!del) return null;
-    del.scrollIntoView({ block: 'center' });
     const dr = del.getBoundingClientRect();
     const bar = [...document.querySelectorAll('.tv-chgbar-del')].find((b) => {
       const r = b.getBoundingClientRect();
@@ -306,6 +312,7 @@ export default async function ({ page, goto, assert, sleep, shot, state, waitFor
   assert(!!(redBarPt && redBarPt.barChg != null), 'deleted-block red bar still has data-bar-chg after reverting sibling line');
   await page.mouse.click(redBarPt.x, redBarPt.y);
   await waitFor(() => page.$('.tv-chg-tip .tv-chg-revert'), 2000);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const itemRevPt = await page.$eval('.tv-chg-tip .tv-chg-revert', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   await page.mouse.click(itemRevPt.x, itemRevPt.y);
   await sleep(150);
