@@ -460,3 +460,23 @@ test('\\renewcommand 0-arg alias (\\hat -> \\widehat) and colored parameterized 
     setMacros([], null);
   }
 });
+
+test('KaTeX fallback shims render \\textsc, \\textsl, \\mathds, and \\mathbbm without error and allow document override', async () => {
+  const { setMacros, renderMath, isMathError } = await import('../src/webview/render.js');
+  setMacros([], null);
+  const eq = '\\operatorname{MSE}(\\textsc{close-exog}) < \\operatorname{MSE}(\\textsc{close}) \\iff \\mathds{1} + \\mathbbm{1} + \\textsl{ok}';
+  const html = renderMath(eq, true);
+  assert.ok(!isMathError(html), html);
+  assert.ok(html.includes('close-exog') && html.includes('ok'), html);
+
+  const override = scan('\\renewcommand{\\textsc}[1]{\\mathbf{#1}}\n\\begin{document}x\\end{document}');
+  setMacros(override.meta.defs, override.meta);
+  try {
+    const custom = renderMath('\\textsc{abc}', false);
+    assert.ok(!isMathError(custom), custom);
+    assert.ok(custom.includes('mathbf'), custom);
+  } finally {
+    setMacros([], null);
+  }
+});
+

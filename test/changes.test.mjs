@@ -483,3 +483,26 @@ test('inline math does not glue words/brackets after punctuation, and partial ov
   assert.ok(classes.some(([cls, txt]) => cls === 'tv-ins' && txt === ', bar'), JSON.stringify(classes));
 });
 
+test('spaces never outvote real words or paragraph breaks, and typing downstream never flips upstream diffs', () => {
+  // Space-only note with zero shared words must never steal \n\n + words from the next paragraph.
+  const sa = 'End of para one.\n\nThe old computation is fast and deterministic: five scalar parameters.\n\nThe tail.\n';
+  const sb = 'End of para one.[a b c d e f g h i j]\n\nThe old low scalar parameters.\n\nThe tail.\n';
+  assert.deepEqual(pairs(sa, sb), [
+    ['', '[a b c d e f g h i j]'],
+    ['computation is fast and deterministic: five', 'low'],
+  ]);
+
+  // Typing character-by-character at the end of paragraph 2 must never jump the diff across \n\nComputation upstream.
+  const a = 'S2 pairs the estimator with audits ($\\lambda \\le 20$; \\cite{lindsay1983}).\n\nComputation is fast and deterministic: five scalar parameters per family, one-dimensional posterior-mode quadrature, and exact analytical gradients. Optimization converges in 100 percent of cohorts in roughly one second per fit.\n';
+  const makeB = (tail) => 'S2 pairs the estimator with audits ($\\lambda \\le 20$; \\cite{lindsay1983}).[do i need this paragraph for this audiance? if so, it can be written clearly. i feel like this is amazing advantage but not sure. i wanna keep and remove it equally. ]\n\nComputation burden of the estimator is low. Five scalar parameters per family, one-dimensional posterior-mode quadrature [what is this? do we need to use this term?], and exact analytical gradients. Optimization converges in 100 percent of cohorts in roughly one second per fit.[this paragrpah can be written ' + tail + ']\n';
+  let ref = null;
+  for (const tail of ['', ' ', 'd', 'di', 'di ', 'dif', 'diff', 'differently', 'a b c d e f g']) {
+    const got = pairs(a, makeB(tail));
+    const upstream = JSON.stringify(got.slice(0, -1));
+    if (ref === null) ref = upstream;
+    assert.equal(upstream, ref, `upstream diff jumped on tail=${JSON.stringify(tail)}`);
+    assert.ok(!upstream.includes('Computation') && !upstream.includes('\\n\\n'), upstream);
+  }
+});
+
+

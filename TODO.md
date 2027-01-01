@@ -4,6 +4,11 @@
 
 *(No open items.)*
 
+## Done (0.9.7)
+
+- [x] **Git diff typing jumps & space-token dominance** — Fixed in `0.9.7`: excluded ordinary spaces from Myers token matching and added a Patience-diff unique-anchor pre-pass (preserving unique `\n\n` breaks and line-start alignment) in `src/webview/textdiff.js`, eliminating upstream diff jumps while typing and cutting diff-fuzz p95 latency ~3.7×.
+- [x] **KaTeX fallback shims for `\textsc`, `\textsl`, `\mathds`, `\mathbbm`** — Added overridable `BASE_MACROS` in `src/webview/render.js` so equations using these standard LaTeX commands render cleanly instead of falling back to red KaTeX parse errors.
+
 ## Done (0.9.6)
 
 - [x] **Git diff missing green highlight right after inline math** — Fixed in `0.9.6`: tightened inline-math `after` gluing in `src/webview/decorate.js` so words/brackets after punctuation (e.g. `($c = 100$).[do we need...]`) are not swallowed into `MathWidget`, and added partial widget-overlap highlighting in `src/webview/changes.js`.

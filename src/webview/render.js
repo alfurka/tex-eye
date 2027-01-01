@@ -4,7 +4,14 @@ import katex from 'katex';
 import { scan, matchBrace, today } from './latex.js';
 import { cssColor } from './color.js';
 
-let macros = {};
+// Fallback shims for common LaTeX math commands that KaTeX omits; document \newcommand/\renewcommand still override them.
+const BASE_MACROS = {
+  '\\textsc': '\\text{\\small #1}',
+  '\\textsl': '\\textit{#1}',
+  '\\mathds': '\\mathbb{#1}',
+  '\\mathbbm': '\\mathbb{#1}',
+};
+let macros = { ...BASE_MACROS };
 let macroSig = null;
 let colorMeta = null;      // the document's colors, for the ones math names
 let cache = new Map(), cacheChars = 0;
@@ -19,7 +26,7 @@ export function setMacros(defs, meta = null) {
   colorMeta = meta;
   if (sig === macroSig) return false;
   macroSig = sig;
-  macros = {};
+  macros = { ...BASE_MACROS };
   const opts = { macros, globalGroup: true, throwOnError: true, strict: 'ignore' };
   const redefs = [];
   for (const d of defs) {
