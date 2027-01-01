@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.7
+
+- **Stable git diff while typing (space-free Patience diff)**: excluded ordinary spaces from Myers
+  token matching and added a Patience-diff unique-anchor pre-pass in `textDiff()`. Spaces inside
+  inserted notes can no longer outvote real words or paragraph breaks, typing downstream no longer
+  flips equal-cost ties in earlier paragraphs, and live diff p95 latency on rapid edits drops
+  significantly.
+- **KaTeX fallback shims for `\textsc`, `\textsl`, `\mathds`, and `\mathbbm`**: seeded overridable
+  default macros in `render.js` so valid LaTeX equations using these commands (e.g.
+  `\operatorname{MSE}(\textsc{close-exog})`, `\mathds{1}`, `\mathbbm{1}`) render cleanly instead of
+  falling back to red KaTeX parse errors.
+
 ## 0.9.6
 
 - **Git diff alignment fix (blank-line anchors)**: stopped blank-only lines from anchoring
