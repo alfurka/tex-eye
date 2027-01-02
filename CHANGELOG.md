@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.8
+
+- **Jump back & forth after `Ctrl/Cmd+click` on references**: clicking a `\ref`, `\eqref`, `\cref`,
+  `\cite`, or Markdown `#heading` link (including links inside Markdown tables) now records your
+  origin line and scroll position and reveals a compact floating `[ ← L<line> | → | × ]` bar in the
+  bottom-right corner (hidden at rest, muted until hovered). Navigate back/forward via the bar,
+  `Alt+←` / `Alt+→` (`Ctrl+-` / `Ctrl+Shift+-` on macOS), or mouse Back/Forward side buttons; stored
+  positions track document edits automatically.
+- **Adjustable column width by dragging the margins**: hover near the left or right edge of the
+  text column to reveal a subtle resize rail and drag symmetrically between `28 rem` and full pane
+  width (with a live width badge and edge snap to `Full`), or double-click either edge to toggle
+  between `Full` and the default `46 rem`. Your chosen width saves to `texEye.maxWidth`, and
+  narrowing the VS Code pane continues to shrink the view responsively (hiding the rails on narrow
+  panes).
+
 ## 0.9.7
 
 - **Stable git diff while typing (space-free Patience diff)**: excluded ordinary spaces from Myers
