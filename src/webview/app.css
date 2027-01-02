@@ -368,8 +368,54 @@ del.tv-del-block { display: block; text-decoration: none; background: none; bord
 .cm-editor .cm-button:focus-visible,
 .tv-chg-btn:focus-visible,
 .tv-table-tools button:focus-visible,
-.tv-tbl-pill button:focus-visible {
+.tv-tbl-pill button:focus-visible,
+.tv-jump-bar button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder, var(--tv-accent));
   outline-offset: 1px;
 }
+
+/* ---------- jump back / forward pill (shown only after Ctrl/Cmd+click reference jumps) */
+.tv-jump-bar {
+  position: fixed; right: 20px; bottom: 16px; z-index: 20;
+  display: none; align-items: center; gap: 2px; padding: 3px 4px;
+  background: var(--vscode-editorWidget-background, var(--tv-bg));
+  color: var(--vscode-editorWidget-foreground, var(--tv-fg));
+  border: 1px solid var(--vscode-editorWidget-border, var(--tv-rule));
+  border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  font-family: system-ui, -apple-system, sans-serif; font-size: 12px; line-height: 1;
+  opacity: 0.78; transition: opacity 0.12s; user-select: none;
+}
+.tv-jump-bar.tv-jump-show { display: inline-flex; }
+.tv-jump-bar:hover, .tv-jump-bar:focus-within { opacity: 1; }
+.tv-jump-bar button {
+  font: inherit; line-height: 1; padding: 4px 7px; border: none; border-radius: 4px;
+  background: transparent; color: var(--tv-fg); cursor: pointer; white-space: nowrap;
+}
+.tv-jump-bar button:hover:not(:disabled) { background: var(--tv-tint); }
+.tv-jump-bar button:disabled { opacity: 0.35; cursor: default; }
+.tv-jump-bar button[data-act="dismiss"] { color: var(--tv-dim); padding: 4px 5px; }
+.tv-jump-bar button[data-act="dismiss"]:hover { color: var(--tv-fg); }
+
+/* ---------- invisible left/right column-width drag rails */
+.tv-width-rail {
+  position: fixed; top: 0; bottom: 0; width: 12px; z-index: 15;
+  cursor: ew-resize; user-select: none; touch-action: none;
+}
+.tv-width-rail::after {
+  content: ''; position: absolute; top: 18px; bottom: 18px; left: 5px; width: 2px;
+  border-radius: 1px; background: var(--tv-accent); opacity: 0; transition: opacity 0.12s;
+}
+.tv-width-rail:hover::after { opacity: 0.35; }
+.tv-width-rail.tv-rail-active::after { opacity: 0.75; }
+.tv-width-badge {
+  position: fixed; z-index: 21; display: none; pointer-events: none; user-select: none;
+  padding: 3px 7px; border-radius: 4px;
+  background: var(--vscode-editorHoverWidget-background, var(--tv-bg));
+  color: var(--vscode-editorHoverWidget-foreground, var(--tv-fg));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--tv-rule));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  font-family: var(--tv-mono); font-size: 11px; line-height: 1.2; white-space: nowrap;
+}
+.tv-width-badge.tv-badge-show { display: block; }
+
 

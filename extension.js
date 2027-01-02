@@ -333,6 +333,16 @@ class TexEyeProvider {
         st.source = !!m.source;
         if (st.panel.active || this.lastActive === st) this.syncSourceContext(st);
         break;
+      case 'setMaxWidth': {
+        const w = Math.round(Number(m.maxWidth));
+        if (!Number.isFinite(w) || w < 20 || w > 200) break;
+        const c = vscode.workspace.getConfiguration('texEye', st.document.uri);
+        const at = c.inspect && c.inspect('maxWidth');
+        const target = at && at.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+          : at && at.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        Promise.resolve(c.update('maxWidth', w, target)).catch((e) => this.writeLog('setMaxWidth failed: ' + (e && e.stack || e)));
+        break;
+      }
       case 'open':
         this.openRelative(st, m.path).catch((e) => this.writeLog('open failed: ' + (e && e.stack || e)));
         break;

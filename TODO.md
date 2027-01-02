@@ -4,6 +4,11 @@
 
 *(No open items.)*
 
+## Done (0.9.8)
+
+- [x] **Jump back & forth history after `Ctrl/Cmd+click` on `\ref`/`\cite`/`#heading`** — Implemented in `0.9.8`: `Ctrl/Cmd+click` jumps (including `#heading` inside Markdown tables) push the clicked origin onto a 30-entry back/forward stack mapped via `changes.mapPos()`, display a subtle bottom-right `[ ← L<line> | → | × ]` pill, and support `Alt+←`/`Alt+→` (`Ctrl+-`/`Ctrl+Shift+-` on macOS) and mouse Back/Forward side buttons.
+- [x] **Adjustable column width on the fly (margin drag rails)** — Implemented in `0.9.8`: invisible 12 px left/right margin drag rails along `.cm-content` symmetrically resize `--tv-width` (`28rem`..`200rem` Full snap) with a faint hover hairline and live width badge, double-click toggles `Full ↔ 46rem`, narrowing the pane shrinks responsively and auto-hides rails below 520 px, and changes persist to `texEye.maxWidth`.
+
 ## Done (0.9.7)
 
 - [x] **Git diff typing jumps & space-token dominance** — Fixed in `0.9.7`: excluded ordinary spaces from Myers token matching and added a Patience-diff unique-anchor pre-pass (preserving unique `\n\n` breaks and line-start alignment) in `src/webview/textdiff.js`, eliminating upstream diff jumps while typing and cutting diff-fuzz p95 latency ~3.7×.

@@ -298,9 +298,225 @@ function onMouseDown(e, v) {
   }
   if (pos == null) return false;
   e.preventDefault();
-  v.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
-  v.focus();
+  let fromPos = null;
+  try { fromPos = v.posAtDOM(el); } catch { fromPos = v.state.selection.main.head; }
+  jumpTo(v, pos, fromPos);
   return true;
+}
+
+// ------------------------------------------------------------------ jump back/forth navigation history
+
+const JUMP_MAX = 30;
+const jumpBack = [];
+const jumpFwd = [];
+let jumpBar = null, jumpBackBtn = null, jumpFwdBtn = null;
+
+function renderJumpBar() {
+  if (!jumpBar || !view) return;
+  const show = jumpBack.length > 0 || jumpFwd.length > 0;
+  jumpBar.classList.toggle('tv-jump-show', show);
+  if (!show) return;
+  const len = view.state.doc.length;
+  if (jumpBack.length) {
+    const line = view.state.doc.lineAt(Math.max(0, Math.min(len, jumpBack[jumpBack.length - 1].pos))).number;
+    jumpBackBtn.textContent = `← L${line}`;
+    jumpBackBtn.disabled = false;
+  } else {
+    jumpBackBtn.textContent = '←';
+    jumpBackBtn.disabled = true;
+  }
+  jumpFwdBtn.disabled = !jumpFwd.length;
+}
+
+function jumpTo(v, pos, fromPos = null) {
+  const len = v.state.doc.length;
+  const target = Math.max(0, Math.min(len, pos));
+  const origin = Math.max(0, Math.min(len, fromPos == null ? v.state.selection.main.head : fromPos));
+  const prev = jumpBack[jumpBack.length - 1];
+  if (!prev || prev.pos !== origin) {
+    jumpBack.push({ pos: origin, scrollTop: v.scrollDOM.scrollTop });
+    if (jumpBack.length > JUMP_MAX) jumpBack.shift();
+  }
+  jumpFwd.length = 0;
+  v.dispatch({ selection: { anchor: target }, effects: EditorView.scrollIntoView(target, { y: 'center' }) });
+  v.focus();
+  renderJumpBar();
+}
+
+function goJump(dir) {
+  const src = dir < 0 ? jumpBack : jumpFwd;
+  const dst = dir < 0 ? jumpFwd : jumpBack;
+  if (!view || !src.length) return false;
+  dst.push({ pos: view.state.selection.main.head, scrollTop: view.scrollDOM.scrollTop });
+  if (dst.length > JUMP_MAX) dst.shift();
+  const entry = src.pop();
+  const pos = Math.max(0, Math.min(view.state.doc.length, entry.pos));
+  view.dispatch({ selection: { anchor: pos } });
+  view.scrollDOM.scrollTop = entry.scrollTop;
+  requestAnimationFrame(() => {
+    if (!view) return;
+    const sr = view.scrollDOM.getBoundingClientRect();
+    const cr = view.coordsAtPos(pos);
+    if (!cr || cr.bottom < sr.top || cr.top > sr.bottom) {
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
+    }
+  });
+  view.focus();
+  renderJumpBar();
+  return true;
+}
+
+function mountJumpBar(host) {
+  if (jumpBar) return;
+  jumpBar = document.createElement('div');
+  jumpBar.className = 'tv-jump-bar';
+  jumpBar.setAttribute('role', 'toolbar');
+  jumpBar.setAttribute('aria-label', 'Reference jump navigation');
+  jumpBackBtn = document.createElement('button');
+  jumpBackBtn.type = 'button';
+  jumpBackBtn.dataset.act = 'back';
+  jumpBackBtn.title = 'Jump back (Alt+←)';
+  jumpBackBtn.textContent = '←';
+  jumpFwdBtn = document.createElement('button');
+  jumpFwdBtn.type = 'button';
+  jumpFwdBtn.dataset.act = 'fwd';
+  jumpFwdBtn.title = 'Jump forward (Alt+→)';
+  jumpFwdBtn.textContent = '→';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.dataset.act = 'dismiss';
+  closeBtn.title = 'Dismiss';
+  closeBtn.setAttribute('aria-label', 'Dismiss jump bar');
+  closeBtn.textContent = '×';
+  jumpBar.append(jumpBackBtn, jumpFwdBtn, closeBtn);
+  const runAct = (act) => {
+    if (act === 'back') goJump(-1);
+    else if (act === 'fwd') goJump(1);
+    else if (act === 'dismiss') { jumpBack.length = 0; jumpFwd.length = 0; renderJumpBar(); if (view) view.focus(); }
+  };
+  let viaMouse = false;
+  jumpBar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const btn = e.target instanceof Element ? e.target.closest('button') : null;
+    if (!btn || btn.disabled) return;
+    e.preventDefault();
+    viaMouse = true;
+    runAct(btn.dataset.act);
+  });
+  jumpBar.addEventListener('click', (e) => {
+    if (viaMouse) { viaMouse = false; return; }
+    const btn = e.target instanceof Element ? e.target.closest('button') : null;
+    if (!btn || btn.disabled) return;
+    runAct(btn.dataset.act);
+  });
+  host.appendChild(jumpBar);
+}
+
+// ------------------------------------------------------------------ margin column-width drag rails
+
+const DEFAULT_WIDTH_REM = 46;
+const MIN_WIDTH_REM = 28;
+const MAX_WIDTH_REM = 200;
+let currentMaxWidth = DEFAULT_WIDTH_REM;
+let railL = null, railR = null, widthBadge = null;
+
+function positionRails() {
+  if (!view || !railL || !railR) return;
+  const scroller = view.scrollDOM;
+  const sw = scroller.clientWidth;
+  if (sw < 520) {
+    railL.style.display = railR.style.display = 'none';
+    return;
+  }
+  const sr = scroller.getBoundingClientRect();
+  const cr = view.contentDOM.getBoundingClientRect();
+  railL.style.display = railR.style.display = '';
+  railL.style.left = Math.max(sr.left, cr.left - 6) + 'px';
+  railR.style.left = Math.min(sr.left + sw - 12, cr.right - 6) + 'px';
+  railL.style.top = railR.style.top = sr.top + 'px';
+  railL.style.height = railR.style.height = sr.height + 'px';
+}
+
+function applyWidth(rem, persist = false) {
+  const w = Math.max(MIN_WIDTH_REM, Math.min(MAX_WIDTH_REM, Math.round(rem)));
+  currentMaxWidth = w;
+  document.documentElement.style.setProperty('--tv-width', w + 'rem');
+  if (view) view.requestMeasure();
+  positionRails();
+  if (persist) {
+    clearMeasuredHeights();
+    clearFigureHeights();
+    if (view) view.requestMeasure();
+    post({ type: 'setMaxWidth', maxWidth: w });
+  }
+}
+
+function mountWidthRails(host) {
+  if (railL) return;
+  const make = (side) => {
+    const el = document.createElement('div');
+    el.className = `tv-width-rail tv-width-rail-${side}`;
+    el.title = 'Drag to adjust column width · Double-click to toggle full/default';
+    let dragging = false, moved = false, startX = 0, startW = currentMaxWidth;
+    const onMove = (ev) => {
+      if (!dragging || !view) return;
+      if (Math.abs(ev.clientX - startX) > 2) moved = true;
+      const scroller = view.scrollDOM;
+      const sr = scroller.getBoundingClientRect();
+      const sw = scroller.clientWidth;
+      const rootRem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const rawPx = Math.abs(ev.clientX - (sr.left + sw / 2)) * 2;
+      const full = rawPx >= sw - 24;
+      const next = full ? MAX_WIDTH_REM : Math.max(MIN_WIDTH_REM, Math.min(MAX_WIDTH_REM, Math.round(rawPx / rootRem)));
+      applyWidth(next, false);
+      if (widthBadge) {
+        widthBadge.textContent = full ? 'Full' : `${next} rem`;
+        widthBadge.classList.add('tv-badge-show');
+        const y = Math.max(12, Math.min(window.innerHeight - 36, ev.clientY - 12));
+        const bx = side === 'l' ? Math.min(window.innerWidth - 72, Math.max(16, ev.clientX + 14)) : Math.max(12, ev.clientX - 68);
+        widthBadge.style.top = y + 'px';
+        widthBadge.style.left = bx + 'px';
+      }
+    };
+    const onUp = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      el.classList.remove('tv-rail-active');
+      if (widthBadge) widthBadge.classList.remove('tv-badge-show');
+      if (el.releasePointerCapture) try { el.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (moved && currentMaxWidth !== startW) applyWidth(currentMaxWidth, true);
+    };
+    el.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || !view) return;
+      ev.preventDefault();
+      dragging = true;
+      moved = false;
+      startX = ev.clientX;
+      startW = currentMaxWidth;
+      el.classList.add('tv-rail-active');
+      if (el.setPointerCapture) try { el.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+    el.addEventListener('dblclick', (ev) => {
+      if (!view) return;
+      ev.preventDefault();
+      const sw = view.scrollDOM.clientWidth;
+      const cw = view.contentDOM.getBoundingClientRect().width;
+      const isFull = currentMaxWidth >= 180 || cw >= sw - 16;
+      applyWidth(isFull ? DEFAULT_WIDTH_REM : MAX_WIDTH_REM, true);
+    });
+    return el;
+  };
+  railL = make('l');
+  railR = make('r');
+  widthBadge = document.createElement('div');
+  widthBadge.className = 'tv-width-badge';
+  host.append(railL, railR, widthBadge);
 }
 
 // ------------------------------------------------------------------ highlighting (only visible where source shows)
@@ -367,6 +583,10 @@ function create(msg) {
       keymap.of([
         { key: 'Mod-b', run: wrapWith('textbf'), stopPropagation: true, preventDefault: true },
         { key: 'Mod-i', run: wrapWith('emph'), stopPropagation: true, preventDefault: true },
+        { key: 'Alt-ArrowLeft', run: () => goJump(-1) },
+        { key: 'Alt-ArrowRight', run: () => goJump(1) },
+        { mac: 'Ctrl--', run: () => goJump(-1) },
+        { mac: 'Ctrl-Shift--', run: () => goJump(1) },
         { key: 'Enter', run: smartEnter },
         ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, { key: 'Tab', run: acceptCompletion }, indentWithTab,
       ]),
@@ -376,6 +596,9 @@ function create(msg) {
       EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) {
+          for (const entry of jumpBack) entry.pos = u.changes.mapPos(entry.pos);
+          for (const entry of jumpFwd) entry.pos = u.changes.mapPos(entry.pos);
+          if (jumpBack.length || jumpFwd.length) renderJumpBar();
           for (const tr of u.transactions) if (tr.docChanged && !tr.annotation(remote)) onLocalChange(tr.changes);
         }
         if ((u.selectionSet || u.docChanged) && u.transactions.some((tr) => !tr.annotation(remote))) {
@@ -392,7 +615,16 @@ function create(msg) {
   });
   confirmedDoc = state.doc;
   confirmedVersion = msg.version;
-  view = new EditorView({ state, parent: document.getElementById('editor') });
+  const host = document.getElementById('editor');
+  view = new EditorView({ state, parent: host });
+  mountJumpBar(host);
+  mountWidthRails(host);
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => positionRails());
+    ro.observe(view.scrollDOM);
+    ro.observe(view.contentDOM);
+  }
+  requestAnimationFrame(positionRails);
   const cursor = msg.cursor == null ? neutralPos(view.state) : Math.max(0, Math.min(text.length, msg.cursor));
   // Opened from a text editor: land where its cursor was. Otherwise start at the top.
   view.dispatch(msg.cursor == null
@@ -422,6 +654,9 @@ function debugState() {
     version: confirmedVersion,
     pending: !!(inflight || unsent),
     source: view.state.field(modeField).source,
+    jumpBack: jumpBack.length,
+    jumpFwd: jumpFwd.length,
+    maxWidth: currentMaxWidth,
     math: root.querySelectorAll('.tv-math, .tv-display').length,
     katex: root.querySelectorAll('.katex').length,
     mathErrors: root.querySelectorAll('.tv-math-err').length,
@@ -466,7 +701,7 @@ window.addEventListener('message', (e) => {
     // the text of the commit to show changes against; null turns the view of changes off
     case 'diffBase': if (view) view.dispatch({ effects: setDiffBase.of(typeof msg.text === 'string' ? msg.text : null) }); break;
     case 'assets': if (view && invalidateAssets(msg.paths || [])) view.dispatch({ effects: assetsChanged.of(null) }); break;
-    case 'config': applyConfig(msg.data); if (view) view.requestMeasure(); break;
+    case 'config': applyConfig(msg.data); if (view) { view.requestMeasure(); positionRails(); } break;
     case 'command':
       if (!view) break;
       if (msg.name === 'toggleSource') toggleSource();
@@ -512,7 +747,10 @@ function applyConfig(cfg) {
   if (!cfg) return;
   const st = document.documentElement.style;
   if (cfg.fontSize) st.setProperty('--tv-size', cfg.fontSize + 'px');
-  if (cfg.maxWidth) st.setProperty('--tv-width', cfg.maxWidth + 'rem');
+  if (cfg.maxWidth) {
+    currentMaxWidth = cfg.maxWidth;
+    st.setProperty('--tv-width', cfg.maxWidth + 'rem');
+  }
   if (cfg.fontFamily) st.setProperty('--tv-font', cfg.fontFamily);
   else st.removeProperty('--tv-font');
   clearMeasuredHeights();
@@ -527,11 +765,18 @@ function applyConfig(cfg) {
     showLines = lines;
     if (view) view.dispatch({ effects: linesCompartment.reconfigure(showLines ? lineNumbers : []) });
   }
+  positionRails();
 }
 applyConfig(window.__TV__ && window.__TV__.config);
 
 // the table widgets talk to the host through the page (edits of \\input files, opening them)
 window.addEventListener('tv-post', (e) => { if (!e.detail) return; if (e.detail.type === 'editInput') flush(); post(e.detail); });
+window.addEventListener('tv-jump', (e) => { if (!view || !e.detail) return; e.preventDefault(); jumpTo(view, e.detail.pos, e.detail.fromPos); });
+window.addEventListener('mousedown', (e) => { if (e.button === 3 || e.button === 4) e.preventDefault(); });
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 3 && goJump(-1)) e.preventDefault();
+  else if (e.button === 4 && goJump(1)) e.preventDefault();
+});
 const flushAll = () => { if (view) commitOpenCell(view); flush(); };
 window.addEventListener('visibilitychange', flushAll);
 window.addEventListener('pagehide', flushAll);

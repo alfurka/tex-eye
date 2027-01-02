@@ -419,6 +419,185 @@ export default async function (t) {
     `dark-mode detection toggles cleanly (${JSON.stringify({ tDark, tHcLight, tHcDark, tLight })})`,
   );
 
-  t.assert((await t.state()).errors.length === 0, 'no script errors after horizontal scroll tests');
+  // Reference jump back/forth history: Ctrl+click ref -> floating pill, mapPos on edits,
+  // pill click, Alt+ArrowRight, mouse side button 3, and dismiss.
+  await t.scrollTo('\\begin{proof}\nSumming', 'center');
+  await t.sleep(200);
+  const refInfo = await page.evaluate(() => {
+    const v = window.__tv.view;
+    // Place caret far away (line 1) to verify origin uses the clicked ref, not an unrelated caret.
+    v.dispatch({ selection: { anchor: 0 } });
+    const el = [...document.querySelectorAll('.tv-ref')].find((e) => e.textContent === '(1)');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const pos = v.posAtDOM(el);
+    return {
+      x: r.left + r.width / 2,
+      y: r.top + r.height / 2,
+      originLine: v.state.doc.lineAt(pos).number,
+      barShownBefore: !!document.querySelector('.tv-jump-bar.tv-jump-show'),
+    };
+  });
+  t.assert(refInfo && !refInfo.barShownBefore, `jump bar hidden before any Ctrl+click (${JSON.stringify(refInfo)})`);
+  await page.keyboard.down('Control');
+  await page.mouse.click(refInfo.x, refInfo.y);
+  await page.keyboard.up('Control');
+  await t.sleep(200);
+  const afterJump = await page.evaluate(() => {
+    const v = window.__tv.view;
+    const bar = document.querySelector('.tv-jump-bar');
+    const back = bar && bar.querySelector('[data-act="back"]');
+    const fwd = bar && bar.querySelector('[data-act="fwd"]');
+    return {
+      shown: !!(bar && bar.classList.contains('tv-jump-show')),
+      backText: back ? back.textContent : '',
+      backDisabled: back ? back.disabled : true,
+      fwdDisabled: fwd ? fwd.disabled : false,
+      line: v.state.doc.lineAt(v.state.selection.main.head).number,
+      lineText: v.state.doc.lineAt(v.state.selection.main.head).text,
+    };
+  });
+  t.assert(
+    afterJump.shown && afterJump.backText === `← L${refInfo.originLine}` && !afterJump.backDisabled && afterJump.fwdDisabled && afterJump.line !== refInfo.originLine,
+    `Ctrl+click on (1) jumps to target and shows ← L${refInfo.originLine} (${JSON.stringify(afterJump)})`,
+  );
+
+  // Inserting a newline at doc start maps stored origin line forward by +1.
+  await page.evaluate(() => {
+    const v = window.__tv.view;
+    v.dispatch({ changes: { from: 0, to: 0, insert: '% jump-shift\n' } });
+  });
+  await t.sleep(100);
+  const shiftedLabel = await page.$eval('.tv-jump-bar [data-act="back"]', (e) => e.textContent);
+  const expectedOriginLine = refInfo.originLine + 1;
+  t.assert(shiftedLabel === `← L${expectedOriginLine}`, `jump history maps line across edits (${shiftedLabel})`);
+
+  // Click ← button to jump back, then Alt+ArrowRight to go forward, then mouse Back button 3, then × dismiss.
+  const backPt = await page.$eval('.tv-jump-bar [data-act="back"]', (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.click(backPt.x, backPt.y);
+  await t.sleep(200);
+  const afterBack = await page.evaluate(() => {
+    const v = window.__tv.view;
+    return {
+      line: v.state.doc.lineAt(v.state.selection.main.head).number,
+      backDisabled: document.querySelector('.tv-jump-bar [data-act="back"]').disabled,
+      fwdDisabled: document.querySelector('.tv-jump-bar [data-act="fwd"]').disabled,
+    };
+  });
+  t.assert(
+    afterBack.line === expectedOriginLine && afterBack.backDisabled && !afterBack.fwdDisabled,
+    `clicking ← returns to L${expectedOriginLine} and enables → (${JSON.stringify(afterBack)})`,
+  );
+
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.up('Alt');
+  await t.sleep(150);
+  const afterFwdKey = await page.evaluate(() => ({
+    line: window.__tv.view.state.doc.lineAt(window.__tv.view.state.selection.main.head).number,
+    jumpBack: window.__tv.debugState().jumpBack,
+    jumpFwd: window.__tv.debugState().jumpFwd,
+  }));
+  t.assert(
+    afterFwdKey.line !== expectedOriginLine && afterFwdKey.jumpBack === 1 && afterFwdKey.jumpFwd === 0,
+    `Alt+ArrowRight jumps forward (${JSON.stringify(afterFwdKey)})`,
+  );
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 3 }));
+  });
+  await t.sleep(150);
+  const afterMouseBack = await page.evaluate(() => window.__tv.view.state.doc.lineAt(window.__tv.view.state.selection.main.head).number);
+  t.assert(afterMouseBack === expectedOriginLine, `mouse Back button (button 3) jumps back to L${expectedOriginLine} (got L${afterMouseBack})`);
+
+  const dismissPt = await page.$eval('.tv-jump-bar [data-act="dismiss"]', (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.click(dismissPt.x, dismissPt.y);
+  await t.sleep(120);
+  const afterDismiss = await page.evaluate(() => ({
+    shown: !!document.querySelector('.tv-jump-bar.tv-jump-show'),
+    jumpBack: window.__tv.debugState().jumpBack,
+    jumpFwd: window.__tv.debugState().jumpFwd,
+  }));
+  t.assert(!afterDismiss.shown && afterDismiss.jumpBack === 0 && afterDismiss.jumpFwd === 0, `× dismisses jump bar (${JSON.stringify(afterDismiss)})`);
+
+  // Margin column-width drag rails: drag wider, verify badge + persisted setMaxWidth, double-click Full <-> Default,
+  // and verify responsive shrinking + rail auto-hide on narrow panes.
+  const railBefore = await page.evaluate(() => {
+    const rail = document.querySelector('.tv-width-rail-r');
+    const r = rail ? rail.getBoundingClientRect() : null;
+    const cw = document.querySelector('.cm-content').getBoundingClientRect().width;
+    return {
+      visible: !!(rail && getComputedStyle(rail).display !== 'none' && r && r.width > 0),
+      x: r ? r.left + r.width / 2 : 0,
+      y: r ? r.top + Math.min(200, r.height / 2) : 0,
+      cw,
+      maxWidth: window.__tv.debugState().maxWidth,
+    };
+  });
+  t.assert(railBefore.visible && railBefore.maxWidth === 46, `right width rail visible at default 46rem (${JSON.stringify(railBefore)})`);
+
+  await page.mouse.move(railBefore.x, railBefore.y);
+  await page.mouse.down();
+  await page.mouse.move(railBefore.x + 56, railBefore.y, { steps: 6 });
+  await t.sleep(80);
+  const midDrag = await page.evaluate(() => {
+    const badge = document.querySelector('.tv-width-badge');
+    return {
+      badgeShown: !!(badge && badge.classList.contains('tv-badge-show')),
+      badgeText: badge ? badge.textContent : '',
+      cw: document.querySelector('.cm-content').getBoundingClientRect().width,
+      maxWidth: window.__tv.debugState().maxWidth,
+    };
+  });
+  await page.mouse.up();
+  await t.sleep(120);
+  const afterDragWidth = await page.evaluate(() => {
+    const badge = document.querySelector('.tv-width-badge');
+    const saved = window.__host.log.filter((m) => m.type === 'setMaxWidth').at(-1);
+    return {
+      badgeShown: !!(badge && badge.classList.contains('tv-badge-show')),
+      maxWidth: window.__tv.debugState().maxWidth,
+      saved,
+    };
+  });
+  t.assert(
+    midDrag.badgeShown && midDrag.cw > railBefore.cw + 40 && midDrag.maxWidth > 46
+      && !afterDragWidth.badgeShown && afterDragWidth.saved && afterDragWidth.saved.maxWidth === afterDragWidth.maxWidth,
+    `dragging margin rail widens column, shows live badge, and posts setMaxWidth (${JSON.stringify({ midDrag, afterDragWidth })})`,
+  );
+
+  // Double-click right rail toggles Full (200) <-> Default (46).
+  const dblRail = async () => {
+    const pt = await page.$eval('.tv-width-rail-r', (e) => {
+      const r = e.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + Math.min(200, r.height / 2) };
+    });
+    await page.mouse.click(pt.x, pt.y, { count: 2 });
+    await t.sleep(150);
+    return page.evaluate(() => window.__tv.debugState().maxWidth);
+  };
+  const afterDbl1 = await dblRail();
+  const afterDbl2 = await dblRail();
+  t.assert(afterDbl1 === 200 && afterDbl2 === 46, `double-clicking rail toggles Full (200) <-> Default (46) (${afterDbl1} -> ${afterDbl2})`);
+
+  // Narrow viewport (< 520px): content shrinks to fit pane and rails auto-hide.
+  const origVp = page.viewport();
+  await page.setViewport({ width: 460, height: 900, deviceScaleFactor: 1 });
+  await t.sleep(200);
+  const narrowCheck = await page.evaluate(() => ({
+    cw: Math.round(document.querySelector('.cm-content').getBoundingClientRect().width),
+    railDisplay: getComputedStyle(document.querySelector('.tv-width-rail-r')).display,
+  }));
+  await page.setViewport(origVp);
+  await t.sleep(150);
+  t.assert(narrowCheck.cw <= 460 && narrowCheck.railDisplay === 'none', `narrow pane shrinks content and hides width rails (${JSON.stringify(narrowCheck)})`);
+
+  t.assert((await t.state()).errors.length === 0, 'no script errors after horizontal scroll, jump, and width tests');
 }
 

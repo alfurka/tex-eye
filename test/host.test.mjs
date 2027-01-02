@@ -37,7 +37,9 @@ const vscode = {
   },
   RelativePattern: class { constructor(b, p) { this.base = b; this.pattern = p; } },
   EndOfLine: { LF: 1, CRLF: 2 }, ExtensionMode: { Production: 1, Development: 2, Test: 3 },
-  ViewColumn: { Active: 1, Beside: 2 }, ProgressLocation: { Window: 1 }, ConfigurationTarget: {}, TextEditorRevealType: { InCenterIfOutsideViewport: 1 },
+  ViewColumn: { Active: 1, Beside: 2 }, ProgressLocation: { Window: 1 },
+  ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+  TextEditorRevealType: { InCenterIfOutsideViewport: 1 },
   env: { openExternal: async (u) => { openedExternal.push(u.toString()); return true; } },
   window: {
     createOutputChannel: () => ({ appendLine() {}, append() {}, show() {}, dispose() {} }),
@@ -47,7 +49,11 @@ const vscode = {
     onDidChangeTextEditorSelection() {}, onDidChangeWindowState() {},
   },
   workspace: {
-    getConfiguration: (s) => ({ get: (k, d) => (cfg[s] && k in cfg[s] ? cfg[s][k] : d), inspect: () => ({}) }),
+    getConfiguration: (s) => ({
+      get: (k, d) => (cfg[s] && k in cfg[s] ? cfg[s][k] : d),
+      inspect: (k) => (cfg._inspect && cfg._inspect[k]) || {},
+      update: async (k, v, target) => { cfg._updates.push([s, k, v, target]); },
+    }),
     createFileSystemWatcher: (pat) => {
       const w = { pat, disposed: false, onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() { w.disposed = true; } };
       watchers.push(w);
@@ -476,6 +482,42 @@ test('sourceState syncs texEye.sourceMode context key and active toolbar icon SV
     assert.ok(fs.existsSync(path.join(repo, c.icon.dark)), c.icon.dark);
     const pal = pkg.contributes.menus.commandPalette.find((m) => m.command === id);
     assert.equal(pal?.when, 'false', `${id} must be hidden from commandPalette`);
+  }
+});
+
+test('setMaxWidth validates 20..200 and updates the active ConfigurationTarget scope', async () => {
+  cfg._updates = [];
+  cfg._inspect = {};
+  const p = await openPanel('/tmp/width/main.tex', 'Hello\n');
+  try {
+    // Out-of-range and invalid values are ignored.
+    for (const bad of [19, 201, NaN, null, 'wide', Infinity]) {
+      provider.onMessage(p.st, { type: 'setMaxWidth', maxWidth: bad });
+    }
+    assert.deepEqual(cfg._updates, []);
+
+    // Valid values round to integer and default to Global scope.
+    provider.onMessage(p.st, { type: 'setMaxWidth', maxWidth: 58.4 });
+    provider.onMessage(p.st, { type: 'setMaxWidth', maxWidth: 200 });
+    assert.deepEqual(cfg._updates, [
+      ['texEye', 'maxWidth', 58, vscode.ConfigurationTarget.Global],
+      ['texEye', 'maxWidth', 200, vscode.ConfigurationTarget.Global],
+    ]);
+
+    // Existing workspace / workspace-folder overrides are updated in place.
+    cfg._updates = [];
+    cfg._inspect = { maxWidth: { workspaceValue: 50 } };
+    provider.onMessage(p.st, { type: 'setMaxWidth', maxWidth: 64 });
+    cfg._inspect = { maxWidth: { workspaceValue: 50, workspaceFolderValue: 52 } };
+    provider.onMessage(p.st, { type: 'setMaxWidth', maxWidth: 72 });
+    assert.deepEqual(cfg._updates, [
+      ['texEye', 'maxWidth', 64, vscode.ConfigurationTarget.Workspace],
+      ['texEye', 'maxWidth', 72, vscode.ConfigurationTarget.WorkspaceFolder],
+    ]);
+  } finally {
+    cfg._updates = [];
+    cfg._inspect = {};
+    p.close();
   }
 });
 

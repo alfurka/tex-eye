@@ -1185,8 +1185,12 @@ export class TableWidget extends WidgetType {
                 const n = seen.get(gh) || 0;
                 seen.set(gh, n + 1);
                 if ((n ? `${gh}-${n}` : gh) === want || (n ? `${flat}-${n}` : flat) === want) {
-                  view.dispatch({ selection: { anchor: t.inner.from }, effects: EditorView.scrollIntoView(t.inner.from, { y: 'center' }) });
-                  view.focus();
+                  const fromPos = el.isConnected ? view.posAtDOM(el) : view.state.selection.main.head;
+                  const ev = new CustomEvent('tv-jump', { cancelable: true, detail: { pos: t.inner.from, fromPos } });
+                  if (window.dispatchEvent(ev)) {
+                    view.dispatch({ selection: { anchor: t.inner.from }, effects: EditorView.scrollIntoView(t.inner.from, { y: 'center' }) });
+                    view.focus();
+                  }
                   break;
                 }
               }
